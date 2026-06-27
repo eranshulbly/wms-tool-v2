@@ -114,7 +114,7 @@ handlers.py    # event subscriptions this module REACTS to (only where useful)
 | `catalog` | SKUs + attributes (name, size, description), images, categories | `/api/v1/catalog` | skus, sku_images, categories | — | — |
 | `order` | Order creation, status lifecycle, links to dealer & SKUs | `/api/v1/orders` | orders, order_items, order_status_history | `OrderSubmitted`, `OrderApproved`, `OrderRejected`, `OrderCancelled`, `OrderStatusChanged` | — |
 | `inventory` | Stock, ledger, locations, picklists, stock movement (warehouse ops) | `/api/v1/inventory` | stock, inventory_transactions (ledger), locations, picklists, picklist_items | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` | — |
-| `assignment` | Auto-assign work (the single job queue) to free workers | `/api/v1/assignment` | jobs, job_status_history, worker_availability | `JobCreated`, `JobAssigned`, `JobCompleted` | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` |
+| `assignment` | Auto-assign work (the single job queue) to free workers | `/api/v1/assignment` | jobs, job_status_history, worker_availability, allocation_policies | `JobCreated`, `JobAssigned`, `JobCompleted` | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` |
 
 Each module currently exposes a `GET <prefix>` status stub (e.g. `GET /api/v1/orders`
 → `{"module": "order", "status": "ok"}`) to confirm wiring. Real endpoints/models
@@ -289,13 +289,25 @@ with a `job_type`, created reactively from events other modules emit, then
 dispatched to a free, eligible worker. (This replaces the earlier "warehouse_tasks"
 idea — there is one queue, and it lives here.)
 
-**Tables (3):**
+**Tables (4):**
 
 | Table | Purpose |
 |-------|---------|
 | `jobs` | job_type, status, `source_type`+`source_id` (polymorphic no-FK pointer to picklist/order/transfer), warehouse_id, priority, assigned_to/assigned_by/assigned_at, started_at, completed_at, notes |
 | `job_status_history` | full audit trail of transitions (incl. assignment changes) |
 | `worker_availability` | one row per worker: status (available/busy/offline), warehouse_id, active_job_id, last_seen_at |
+| `allocation_policies` | per-warehouse workforce mix: job_type + weight + optional time window (start_time/end_time, days_of_week) + is_active |
+
+**Workforce allocation (ratios / time-of-day):** `jobs.priority` is per-job
+urgency; `allocation_policies` is the separate policy for *which mix of job types*
+the workforce should work. One model expresses both: `(picking,70)`+`(stacking,30)`
+all-day = a 70/30 split; weights scoped to time windows = time-of-day priority
+(e.g. picking 09:00–13:00, stacking 13:00–17:00). The engine assigns a free
+multi-skilled worker the eligible type **most behind its target share**
+(target = weight ÷ Σ active weights), measuring the recent actual split from the
+`jobs` table — so it converges to the configured ratio with no extra counters.
+This biases *which* eligible job type a worker gets; it never overrides RBAC
+eligibility.
 
 **Job lifecycle:** `pending` (queued) → `assigned` → `in_progress` → `completed`;
 `cancelled` from most states.
@@ -331,7 +343,7 @@ table; `job_status_history` kept; picklist deferred to inventory; added
 - ✅ Event bus + assignment event subscriptions wired at startup.
 - ✅ `user_auth` schema: models + migration `0001_user_auth` + RBAC seed (validated on SQLite: migration up/down OK, seed idempotent).
 - ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history).
-- ✅ `assignment` schema: models + migration `0003_assignment` (jobs unified work queue, job_status_history, worker_availability); inventory emits TransferInCompleted/PicklistGenerated/PickingCompleted → assignment creates jobs (validated on SQLite: chain up/down OK).
+- ✅ `assignment` schema: models + migrations `0003_assignment` (jobs unified work queue, job_status_history, worker_availability) + `0004_allocation` (allocation_policies: per-warehouse ratio/time-of-day mix); inventory emits TransferInCompleted/PicklistGenerated/PickingCompleted → assignment creates jobs (validated on SQLite: chain 0001→0004 up/down OK).
 - ⬜ `catalog` + `inventory` schemas: models still placeholders. Picklist (`picklists`/`picklist_items`) designed but to be built with the inventory module.
 - ⬜ APIs/services everywhere are still stubs (auth/JWT, order place/approve, job create/assign, etc.).
 - ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.

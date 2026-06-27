@@ -5,7 +5,7 @@ Responsibility:
       workers (e.g. when an order needs picking, find a free picker and assign).
     - Worker availability / workload tracking and assignment rules.
 
-Owned tables: jobs, job_status_history, worker_availability
+Owned tables: jobs, job_status_history, worker_availability, allocation_policies
 
 `jobs` is the single warehouse work queue. Jobs are created reactively from
 domain events (inventory.TransferInCompleted → stacking, inventory.PicklistGenerated
