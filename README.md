@@ -3,6 +3,10 @@
 FastAPI + PostgreSQL backend for the Warehouse Management System (v2). The
 frontend (web + Android) is a separate project and consumes this API.
 
+> 📄 **[AI_CONTEXT.md](AI_CONTEXT.md)** is the single, always-current map of the
+> whole codebase (stack, architecture, every file, conventions, status) — paste
+> it into an AI model for full context. Keep it updated as the project changes.
+
 ## Stack
 
 - **Python 3.12** / **FastAPI**
