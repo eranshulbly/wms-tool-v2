@@ -112,9 +112,9 @@ handlers.py    # event subscriptions this module REACTS to (only where useful)
 |--------|----------------|-----------|------------------------|-----------|------------|
 | `user_auth` | Users, dealers, roles, authentication/authorization | `/api/v1/auth` | users, roles, permissions, user_roles, role_permissions, refresh_tokens, user_warehouse_access, dealers | — | — |
 | `catalog` | SKUs + attributes (name, size, description), images, categories | `/api/v1/catalog` | skus, sku_images, categories | — | — |
-| `order` | Order creation, status lifecycle, links to dealer & SKUs | `/api/v1/orders` | orders, order_lines, order_status_history | `OrderCreated`, `OrderStatusChanged` | — |
-| `inventory` | Picking, packing, stacking, stock movement, locations, tasks | `/api/v1/inventory` | stock, inventory_transactions (ledger), locations, warehouse_tasks | `TaskCreated`, `TaskCompleted` | — |
-| `assignment` | Auto-assign work to free workers based on orders/tasks | `/api/v1/assignment` | assignments, assignment_rules, worker_availability | (future) | `OrderStatusChanged`, `TaskCreated` |
+| `order` | Order creation, status lifecycle, links to dealer & SKUs | `/api/v1/orders` | orders, order_items, order_status_history | `OrderSubmitted`, `OrderApproved`, `OrderRejected`, `OrderCancelled`, `OrderStatusChanged` | — |
+| `inventory` | Picking, packing, stacking, stock movement, locations, tasks, **picklists** | `/api/v1/inventory` | stock, inventory_transactions (ledger), locations, warehouse_tasks, picklists, picklist_items | `TaskCreated`, `TaskCompleted` | — |
+| `assignment` | Auto-assign work to free workers based on orders/tasks | `/api/v1/assignment` | assignments, assignment_rules, worker_availability | (future) | `OrderApproved`, `TaskCreated` |
 
 Each module currently exposes a `GET <prefix>` status stub (e.g. `GET /api/v1/orders`
 → `{"module": "order", "status": "ok"}`) to confirm wiring. Real endpoints/models
@@ -242,18 +242,56 @@ statuses are VARCHAR backed by app-level `StrEnum`s (`UserStatus`, `DealerStatus
 **Seeded built-in roles:** `admin` (all 17 perms), `manager`, `picker`, `packer`,
 `dispatcher`, `viewer` — see `DEFAULT_ROLE_PERMISSIONS` in `constants.py`.
 
-## 12. Current status
+## 12. Data model — order (implemented)
+
+Migration: `alembic/versions/0002_order_schema.py` (rev `0002_order`, after `0001_user_auth`).
+
+**Flow:** a sales rep (a `user`) visits a dealer, notes SKUs + quantities, and
+places an order. The order is the dealer's **demand** — created already
+`submitted`, it sits in a queue for a **manager to approve (whole-order)**. Only
+on approval does the **inventory** module generate a **picklist** from real stock
++ picker availability; that picklist lives in inventory, may differ from the
+order, and is coordinated via events. **The order schema has no inventory/picklist FK.**
+
+**Tables (3):**
+
+| Table | Purpose |
+|-------|---------|
+| `orders` | order_number (unique), dealer_id, created_by (rep), warehouse_id, status, approved_by/approved_at, rejection_reason, notes, submitted_at, expected_delivery_date, total_amount (reserved) |
+| `order_items` | order_id (FK), sku_id, sku_code/product_name/uom (snapshots), quantity_requested, quantity_fulfilled (synced from inventory), unit_price/line_total (reserved), status |
+| `order_status_history` | order_id (FK), from_status, to_status, changed_by, note, changed_at — full audit trail |
+
+**Order status:** `submitted` → `approved` | `rejected` → `in_fulfillment` →
+`fulfilled` | `partially_fulfilled`; `cancelled` from most states. (No `draft`.)
+**Item status:** `pending` → `fulfilled` | `partially_fulfilled` | `short` |
+`cancelled` (fulfillment outcomes synced from the inventory picklist).
+
+**Cross-module references (plain IDs, no FK):** dealer_id → user_auth.dealers;
+created_by/approved_by → user_auth.users; warehouse_id → master/inventory;
+sku_id → catalog.skus. Only `order_id` FKs are within the module.
+
+**Events published:** `OrderSubmitted`, `OrderApproved` (the trigger for the
+inventory picklist + assignment), `OrderRejected`, `OrderCancelled`,
+`OrderStatusChanged`. The `assignment` module subscribes to `OrderApproved`.
+
+**Finalised decisions:** whole-order approval (no per-item qty adjustment); no
+draft stage (created `submitted`); status-history table kept; quantities only
+(price columns reserved/nullable).
+
+## 13. Current status
 
 - ✅ Scaffold: FastAPI app, config, DB session, Alembic, Docker, health checks, tests.
 - ✅ 5 module skeletons with routers, service/models/schemas stubs, enums, events.
 - ✅ Event bus + assignment event subscriptions wired at startup.
 - ✅ `user_auth` schema: models + migration `0001_user_auth` + RBAC seed (validated on SQLite: migration up/down OK, seed idempotent).
+- ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history); events updated; assignment reacts to `OrderApproved` (validated on SQLite: chain up/down OK).
 - ⬜ `user_auth` API: login/JWT, refresh-token flow, user/role/dealer endpoints (service.py + router.py still stubs).
-- ⬜ Other modules (catalog/order/inventory/assignment): models still placeholders.
+- ⬜ `order` API: place order, approve/reject, list queue (service.py + router.py still stubs).
+- ⬜ Other modules (catalog/inventory/assignment): models still placeholders. Picklist (inventory) not yet designed.
 - ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
 
 ### Suggested next steps
-1. `user_auth` auth flow: password hashing (argon2/bcrypt) + JWT login + refresh-token rotation.
-2. `user_auth` endpoints: users CRUD, role assignment, dealers CRUD — permission-guarded.
-3. CLI/startup hook to run `seed_rbac` and create the first admin user.
-4. Then `catalog` (SKUs) and `order` (orders + status).
+1. `catalog` schema (SKUs) — so order_items.sku_id resolves to real products.
+2. `inventory` schema — stock + append-only ledger + **picklist/picklist_items** (the post-approval fulfillment plan).
+3. `user_auth` auth flow: password hashing + JWT login + refresh-token rotation; then permission-guarded endpoints.
+4. `order` + `assignment` services: place/approve flow publishing events; picker auto-assignment.
