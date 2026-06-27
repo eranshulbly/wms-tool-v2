@@ -1,4 +1,10 @@
-"""Domain events published by the inventory module."""
+"""Domain events published by the inventory module.
+
+These are the triggers the assignment module turns into jobs:
+    TransferInCompleted → stacking job
+    PicklistGenerated   → picking job
+    PickingCompleted    → packing job
+"""
 
 from dataclasses import dataclass
 
@@ -6,14 +12,20 @@ from app.shared.events import Event
 
 
 @dataclass
-class TaskCreated(Event):
-    task_id: int
-    task_type: str
-    order_id: int | None = None
+class TransferInCompleted(Event):
+    transfer_id: int
+    warehouse_id: int
 
 
 @dataclass
-class TaskCompleted(Event):
-    task_id: int
-    task_type: str
-    worker_id: int
+class PicklistGenerated(Event):
+    picklist_id: int
+    order_id: int
+    warehouse_id: int
+
+
+@dataclass
+class PickingCompleted(Event):
+    picklist_id: int
+    order_id: int
+    warehouse_id: int

@@ -5,12 +5,13 @@ Responsibility:
       workers (e.g. when an order needs picking, find a free picker and assign).
     - Worker availability / workload tracking and assignment rules.
 
-Owned tables: assignments, assignment_rules, worker_availability, ...
+Owned tables: jobs, job_status_history, worker_availability
 
-Reacts to domain events (OrderStatusChanged, inventory TaskCreated, ...) via the
-event bus — see handlers.py. To decide "who is free" it calls the public service
-layers of user_auth (workers) and inventory (tasks); it never touches their
-internals.
+`jobs` is the single warehouse work queue. Jobs are created reactively from
+domain events (inventory.TransferInCompleted → stacking, inventory.PicklistGenerated
+→ picking, inventory.PickingCompleted → packing, ...) — see handlers.py — and
+dispatched to free, eligible workers. Eligibility comes from RBAC in user_auth
+(permission per job_type + warehouse access); availability from worker_availability.
 
 Future service boundary: "Assignment / Orchestration Service".
 """

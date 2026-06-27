@@ -113,8 +113,8 @@ handlers.py    # event subscriptions this module REACTS to (only where useful)
 | `user_auth` | Users, dealers, roles, authentication/authorization | `/api/v1/auth` | users, roles, permissions, user_roles, role_permissions, refresh_tokens, user_warehouse_access, dealers | — | — |
 | `catalog` | SKUs + attributes (name, size, description), images, categories | `/api/v1/catalog` | skus, sku_images, categories | — | — |
 | `order` | Order creation, status lifecycle, links to dealer & SKUs | `/api/v1/orders` | orders, order_items, order_status_history | `OrderSubmitted`, `OrderApproved`, `OrderRejected`, `OrderCancelled`, `OrderStatusChanged` | — |
-| `inventory` | Picking, packing, stacking, stock movement, locations, tasks, **picklists** | `/api/v1/inventory` | stock, inventory_transactions (ledger), locations, warehouse_tasks, picklists, picklist_items | `TaskCreated`, `TaskCompleted` | — |
-| `assignment` | Auto-assign work to free workers based on orders/tasks | `/api/v1/assignment` | assignments, assignment_rules, worker_availability | (future) | `OrderApproved`, `TaskCreated` |
+| `inventory` | Stock, ledger, locations, picklists, stock movement (warehouse ops) | `/api/v1/inventory` | stock, inventory_transactions (ledger), locations, picklists, picklist_items | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` | — |
+| `assignment` | Auto-assign work (the single job queue) to free workers | `/api/v1/assignment` | jobs, job_status_history, worker_availability | `JobCreated`, `JobAssigned`, `JobCompleted` | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` |
 
 Each module currently exposes a `GET <prefix>` status stub (e.g. `GET /api/v1/orders`
 → `{"module": "order", "status": "ok"}`) to confirm wiring. Real endpoints/models
@@ -239,8 +239,9 @@ statuses are VARCHAR backed by app-level `StrEnum`s (`UserStatus`, `DealerStatus
 - `refresh_tokens` table, not a JWT blocklist.
 - Warehouse-only scoping; dropped v1's separate `company` concept.
 
-**Seeded built-in roles:** `admin` (all 17 perms), `manager`, `picker`, `packer`,
+**Seeded built-in roles:** `admin` (all 18 perms), `manager`, `picker`, `packer`,
 `dispatcher`, `viewer` — see `DEFAULT_ROLE_PERMISSIONS` in `constants.py`.
+(Permission codes include `inventory:stack`, used by stacking jobs.)
 
 ## 12. Data model — order (implemented)
 
@@ -278,20 +279,65 @@ inventory picklist + assignment), `OrderRejected`, `OrderCancelled`,
 draft stage (created `submitted`); status-history table kept; quantities only
 (price columns reserved/nullable).
 
-## 13. Current status
+## 13. Data model — assignment (implemented)
+
+Migration: `alembic/versions/0003_assignment_schema.py` (rev `0003_assignment`).
+
+The assignment module owns the **single warehouse work queue**. Every unit of
+work — stacking, picking, packing, putaway, stock-move — is one row in `jobs`
+with a `job_type`, created reactively from events other modules emit, then
+dispatched to a free, eligible worker. (This replaces the earlier "warehouse_tasks"
+idea — there is one queue, and it lives here.)
+
+**Tables (3):**
+
+| Table | Purpose |
+|-------|---------|
+| `jobs` | job_type, status, `source_type`+`source_id` (polymorphic no-FK pointer to picklist/order/transfer), warehouse_id, priority, assigned_to/assigned_by/assigned_at, started_at, completed_at, notes |
+| `job_status_history` | full audit trail of transitions (incl. assignment changes) |
+| `worker_availability` | one row per worker: status (available/busy/offline), warehouse_id, active_job_id, last_seen_at |
+
+**Job lifecycle:** `pending` (queued) → `assigned` → `in_progress` → `completed`;
+`cancelled` from most states.
+
+**How jobs are created (event-driven):**
+
+| Trigger event (from) | job_type | source_type → source_id |
+|---|---|---|
+| `TransferInCompleted` (inventory) | stacking | transfer → transfer_id |
+| `PicklistGenerated` (inventory) | picking | picklist → picklist_id |
+| `PickingCompleted` (inventory) | packing | order → order_id |
+| manual (supervisor) | any | manual → null |
+
+**Who gets a job:** eligibility = the RBAC permission mapped to the job_type
+(`JOB_TYPE_PERMISSION`: stacking→`inventory:stack`, picking→`inventory:pick`,
+packing→`inventory:pack`, putaway→`inventory:putaway`, stock_move→`inventory:move`)
+plus warehouse access — resolved via `user_auth.service`. Availability = a worker
+whose `worker_availability` row is `available`. No free worker → job stays `pending`.
+
+**Events published:** `JobCreated`, `JobAssigned`, `JobCompleted`.
+
+**Picklist** lives in the **inventory** module (`picklists` + `picklist_items`),
+to be built with that module; a picking job points at it via `source_id`.
+
+**Finalised decisions:** single unified jobs table; explicit `worker_availability`
+table; `job_status_history` kept; picklist deferred to inventory; added
+`inventory:stack` to the RBAC catalog (admin + manager).
+
+## 14. Current status
 
 - ✅ Scaffold: FastAPI app, config, DB session, Alembic, Docker, health checks, tests.
 - ✅ 5 module skeletons with routers, service/models/schemas stubs, enums, events.
 - ✅ Event bus + assignment event subscriptions wired at startup.
 - ✅ `user_auth` schema: models + migration `0001_user_auth` + RBAC seed (validated on SQLite: migration up/down OK, seed idempotent).
-- ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history); events updated; assignment reacts to `OrderApproved` (validated on SQLite: chain up/down OK).
-- ⬜ `user_auth` API: login/JWT, refresh-token flow, user/role/dealer endpoints (service.py + router.py still stubs).
-- ⬜ `order` API: place order, approve/reject, list queue (service.py + router.py still stubs).
-- ⬜ Other modules (catalog/inventory/assignment): models still placeholders. Picklist (inventory) not yet designed.
+- ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history).
+- ✅ `assignment` schema: models + migration `0003_assignment` (jobs unified work queue, job_status_history, worker_availability); inventory emits TransferInCompleted/PicklistGenerated/PickingCompleted → assignment creates jobs (validated on SQLite: chain up/down OK).
+- ⬜ `catalog` + `inventory` schemas: models still placeholders. Picklist (`picklists`/`picklist_items`) designed but to be built with the inventory module.
+- ⬜ APIs/services everywhere are still stubs (auth/JWT, order place/approve, job create/assign, etc.).
 - ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
 
 ### Suggested next steps
 1. `catalog` schema (SKUs) — so order_items.sku_id resolves to real products.
-2. `inventory` schema — stock + append-only ledger + **picklist/picklist_items** (the post-approval fulfillment plan).
+2. `inventory` schema — stock + append-only ledger + **picklists/picklist_items** (the post-approval fulfillment plan + transfer-in/stacking sources).
 3. `user_auth` auth flow: password hashing + JWT login + refresh-token rotation; then permission-guarded endpoints.
-4. `order` + `assignment` services: place/approve flow publishing events; picker auto-assignment.
+4. Services that publish the events: order place/approve, inventory picklist generation, assignment job create/auto-assign.

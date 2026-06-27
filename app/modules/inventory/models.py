@@ -1,7 +1,7 @@
 """SQLAlchemy models owned by the inventory module.
 
 Tables: stock, inventory_transactions (append-only ledger), locations,
-warehouse_tasks, ...
+picklists, picklist_items (to be built)
 
 Rule: no foreign keys pointing OUT of this module. sku_id (catalog), order_id
 (order) and worker_id (user_auth) are plain ID columns validated in the service

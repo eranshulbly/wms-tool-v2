@@ -35,6 +35,7 @@ class PermissionCode(StrEnum):
     INVENTORY_READ = "inventory:read"
     INVENTORY_PICK = "inventory:pick"
     INVENTORY_PACK = "inventory:pack"
+    INVENTORY_STACK = "inventory:stack"
     INVENTORY_PUTAWAY = "inventory:putaway"
     INVENTORY_MOVE = "inventory:move"
     ASSIGNMENT_READ = "assignment:read"
@@ -57,6 +58,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[PermissionCode]] = {
         PermissionCode.ORDER_READ,
         PermissionCode.ORDER_WRITE,
         PermissionCode.INVENTORY_READ,
+        PermissionCode.INVENTORY_STACK,
         PermissionCode.INVENTORY_MOVE,
         PermissionCode.ASSIGNMENT_READ,
         PermissionCode.ASSIGNMENT_MANAGE,

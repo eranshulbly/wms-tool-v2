@@ -1,24 +1,11 @@
-"""Inventory domain constants."""
+"""Inventory domain constants.
+
+Note: assignable work (picking/packing/stacking/...) is modelled as `jobs` in the
+ASSIGNMENT module, not here. Inventory owns stock, the ledger, locations, and
+(to be built) picklists. Picklist statuses will be added with the picklist tables.
+"""
 
 from enum import StrEnum
-
-
-class TaskType(StrEnum):
-    """Types of warehouse task a worker can be assigned."""
-
-    PICKING = "picking"
-    PACKING = "packing"
-    PUTAWAY = "putaway"
-    STACKING = "stacking"
-    STOCK_MOVE = "stock_move"
-
-
-class TaskStatus(StrEnum):
-    PENDING = "pending"
-    ASSIGNED = "assigned"
-    IN_PROGRESS = "in_progress"
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
 
 
 class MovementType(StrEnum):

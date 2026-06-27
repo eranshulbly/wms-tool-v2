@@ -1,44 +1,54 @@
-"""Event subscriptions for the assignment module.
+"""Event subscriptions for the assignment module — where jobs are auto-created.
 
-This is where auto-assignment is triggered: the module listens for relevant
-domain events and kicks off assignment logic. `register_handlers()` is called
-once at app startup (see app/main.py).
+The assignment module listens for domain events from other modules and turns each
+into a job in the single work queue, then dispatches it to a free, eligible worker.
 
-Flow: order approved → inventory generates a picklist → picking TaskCreated →
-assignment finds a free picker and assigns it.
+    inventory.TransferInCompleted → stacking job
+    inventory.PicklistGenerated   → picking job
+    inventory.PickingCompleted    → packing job
 
-When assignment becomes its own service, these handlers become message-queue
-consumers instead of in-process subscribers — the logic stays the same.
+`register_handlers()` is called once at app startup (see app/main.py). When
+assignment becomes its own service, these become message-queue consumers.
 """
 
 import logging
 
-from app.modules.inventory.events import TaskCreated
-from app.modules.order.events import OrderApproved
+from app.modules.inventory.events import (
+    PickingCompleted,
+    PicklistGenerated,
+    TransferInCompleted,
+)
 from app.shared.events import event_bus
 
 logger = logging.getLogger(__name__)
 
 
-def on_order_approved(event: OrderApproved) -> None:
-    """Order approved by a manager — fulfillment (picklist) can begin."""
+def on_transfer_in_completed(event: TransferInCompleted) -> None:
     logger.info(
-        "assignment received OrderApproved: order=%s approved_by=%s",
-        event.order_id, event.approved_by,
+        "assignment: TransferInCompleted transfer=%s wh=%s → create stacking job",
+        event.transfer_id, event.warehouse_id,
     )
-    # TODO: inventory generates the picklist; assignment reacts to the resulting tasks.
+    # TODO: assignment.service.create_job(STACKING, source=TRANSFER, source_id=transfer_id, ...)
 
 
-def on_task_created(event: TaskCreated) -> None:
-    """When a warehouse task is created, find a free worker and assign it."""
+def on_picklist_generated(event: PicklistGenerated) -> None:
     logger.info(
-        "assignment received TaskCreated: task=%s type=%s",
-        event.task_id, event.task_type,
+        "assignment: PicklistGenerated picklist=%s order=%s wh=%s → create picking job",
+        event.picklist_id, event.order_id, event.warehouse_id,
     )
-    # TODO: call assignment.service to assign this task.
+    # TODO: assignment.service.create_job(PICKING, source=PICKLIST, source_id=picklist_id, ...)
+
+
+def on_picking_completed(event: PickingCompleted) -> None:
+    logger.info(
+        "assignment: PickingCompleted picklist=%s order=%s wh=%s → create packing job",
+        event.picklist_id, event.order_id, event.warehouse_id,
+    )
+    # TODO: assignment.service.create_job(PACKING, source=ORDER, source_id=order_id, ...)
 
 
 def register_handlers() -> None:
     """Subscribe all assignment handlers to the event bus."""
-    event_bus.subscribe(OrderApproved, on_order_approved)
-    event_bus.subscribe(TaskCreated, on_task_created)
+    event_bus.subscribe(TransferInCompleted, on_transfer_in_completed)
+    event_bus.subscribe(PicklistGenerated, on_picklist_generated)
+    event_bus.subscribe(PickingCompleted, on_picking_completed)
