@@ -110,7 +110,7 @@ handlers.py    # event subscriptions this module REACTS to (only where useful)
 
 | Module | Responsibility | API prefix | Owned tables (planned) | Publishes | Subscribes |
 |--------|----------------|-----------|------------------------|-----------|------------|
-| `user_auth` | Users, dealers, roles, authentication/authorization | `/api/v1/auth` | users, dealers, roles, permissions, user_warehouse_access | — | — |
+| `user_auth` | Users, dealers, roles, authentication/authorization | `/api/v1/auth` | users, roles, permissions, user_roles, role_permissions, refresh_tokens, user_warehouse_access, dealers | — | — |
 | `catalog` | SKUs + attributes (name, size, description), images, categories | `/api/v1/catalog` | skus, sku_images, categories | — | — |
 | `order` | Order creation, status lifecycle, links to dealer & SKUs | `/api/v1/orders` | orders, order_lines, order_status_history | `OrderCreated`, `OrderStatusChanged` | — |
 | `inventory` | Picking, packing, stacking, stock movement, locations, tasks | `/api/v1/inventory` | stock, inventory_transactions (ledger), locations, warehouse_tasks | `TaskCreated`, `TaskCompleted` | — |
@@ -200,18 +200,60 @@ pytest
 Config is env-driven (`app/core/config.py`): `APP_NAME`, `ENVIRONMENT`, `DEBUG`,
 `DATABASE_URL` (default `postgresql+psycopg://wms:wms@localhost:5432/wms_v2`).
 
-## 11. Current status
+## 11. Data model — user_auth (implemented)
+
+Migration: `alembic/versions/0001_user_auth_schema.py` (rev `0001_user_auth`).
+RBAC catalog: `app/modules/user_auth/constants.py`. Idempotent seed of built-in
+permissions/roles: `app/modules/user_auth/bootstrap.py` → `seed_rbac(db)`.
+
+**Two kinds of people:**
+- **users** — log into the app (username/email + `password_hash`, JWT). Hold roles.
+- **dealers** — customers/partners that orders are placed FOR. No login; master data.
+
+**Tables (8):**
+
+| Table | Purpose |
+|-------|---------|
+| `users` | App users: username, email, password_hash, full_name, phone, status (`pending`/`active`/`blocked`), last_login_at |
+| `roles` | Role definitions; `is_system` flag protects built-ins |
+| `permissions` | Granular permission codes `<module>:<action>` (e.g. `order:read`) |
+| `user_roles` | M2M users↔roles → **a user can hold multiple roles** |
+| `role_permissions` | M2M roles↔permissions |
+| `refresh_tokens` | Hashed refresh tokens → rotation, revoke, multi-device logout |
+| `user_warehouse_access` | Row-level scoping: which warehouses a user sees (`warehouse_id` is a cross-module ID — **no FK**) |
+| `dealers` | dealer_code (unique), name, email, phone, town, address, gstin, status |
+
+All FKs stay within the module; PKs are BigInteger; timestamps are TIMESTAMPTZ;
+statuses are VARCHAR backed by app-level `StrEnum`s (`UserStatus`, `DealerStatus`).
+
+**How role-based visibility works (the requirement):**
+1. **Actions/features** — a user's *effective permissions* = the **union of
+   permissions across all their roles** (`user_roles`→`role_permissions`→
+   `permissions`). Resolved at login, carried in JWT claims, checked per endpoint.
+2. **Data rows** — `user_warehouse_access` limits which warehouse's data a user
+   sees. The `warehouse:all` permission bypasses the filter (admin/manager).
+
+**Finalised design decisions:**
+- Multiple roles per user (v1 had a single `role` string).
+- Permission-table RBAC, not hardcoded role flags (add capabilities w/o migration).
+- `refresh_tokens` table, not a JWT blocklist.
+- Warehouse-only scoping; dropped v1's separate `company` concept.
+
+**Seeded built-in roles:** `admin` (all 17 perms), `manager`, `picker`, `packer`,
+`dispatcher`, `viewer` — see `DEFAULT_ROLE_PERMISSIONS` in `constants.py`.
+
+## 12. Current status
 
 - ✅ Scaffold: FastAPI app, config, DB session, Alembic, Docker, health checks, tests.
 - ✅ 5 module skeletons with routers, service/models/schemas stubs, enums, events.
 - ✅ Event bus + assignment event subscriptions wired at startup.
-- ⬜ No business models/endpoints yet (no migrations applied).
-- ⬜ No auth implementation yet.
-- ⬜ No AWS IaC (Terraform/CDK) yet.
-- ⬜ No async worker (SQS) yet.
+- ✅ `user_auth` schema: models + migration `0001_user_auth` + RBAC seed (validated on SQLite: migration up/down OK, seed idempotent).
+- ⬜ `user_auth` API: login/JWT, refresh-token flow, user/role/dealer endpoints (service.py + router.py still stubs).
+- ⬜ Other modules (catalog/order/inventory/assignment): models still placeholders.
+- ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
 
 ### Suggested next steps
-1. First real model + migration to validate the DB/Alembic loop (e.g. `user_auth` users).
-2. `user_auth`: users + roles + login (JWT).
-3. `inventory`: `stock` + append-only `inventory_transactions` ledger.
-4. `catalog`: SKUs. 5. `order`: orders + status. 6. `assignment`: rules engine.
+1. `user_auth` auth flow: password hashing (argon2/bcrypt) + JWT login + refresh-token rotation.
+2. `user_auth` endpoints: users CRUD, role assignment, dealers CRUD — permission-guarded.
+3. CLI/startup hook to run `seed_rbac` and create the first admin user.
+4. Then `catalog` (SKUs) and `order` (orders + status).
