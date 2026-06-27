@@ -7,8 +7,8 @@
 > **Keep this file up to date.** Whenever structure, modules, conventions, or
 > status change, update the relevant section in the same change.
 >
-> Last structural update: initial scaffold + 5-module skeleton (no business
-> logic yet).
+> Last structural update: user_auth, order, and assignment schemas implemented
+> (migrations 0001–0004); catalog + inventory still placeholders.
 
 ---
 
@@ -66,7 +66,7 @@ wms-v2-backend/
 ├── alembic/
 │   ├── env.py              # imports app.models so autogenerate sees all tables
 │   ├── script.py.mako      # migration template
-│   └── versions/           # migration files (empty so far)
+│   └── versions/           # 0001_user_auth, 0002_order, 0003_assignment, 0004_allocation
 ├── tests/
 │   └── test_health.py      # sample tests for /health and /
 └── app/
@@ -108,7 +108,7 @@ handlers.py    # event subscriptions this module REACTS to (only where useful)
 
 ## 5. Modules
 
-| Module | Responsibility | API prefix | Owned tables (planned) | Publishes | Subscribes |
+| Module | Responsibility | API prefix | Owned tables (catalog/inventory still planned) | Publishes | Subscribes |
 |--------|----------------|-----------|------------------------|-----------|------------|
 | `user_auth` | Users, dealers, roles, authentication/authorization | `/api/v1/auth` | users, roles, permissions, user_roles, role_permissions, refresh_tokens, user_warehouse_access, dealers | — | — |
 | `catalog` | SKUs + attributes (name, size, description), images, categories | `/api/v1/catalog` | skus, sku_images, categories | — | — |
@@ -121,8 +121,10 @@ Each module currently exposes a `GET <prefix>` status stub (e.g. `GET /api/v1/or
 are added feature by feature.
 
 ### Domain enums already defined
-- `order/constants.py` → `OrderStatus`: open, picking, packed, dispatched, delivered, cancelled.
-- `inventory/constants.py` → `TaskType` (picking/packing/putaway/stacking/stock_move), `TaskStatus`, `MovementType`.
+- `user_auth/constants.py` → `UserStatus`, `DealerStatus`, `PermissionCode` (RBAC catalog) + `DEFAULT_ROLE_PERMISSIONS`.
+- `order/constants.py` → `OrderStatus` (submitted/approved/rejected/in_fulfillment/partially_fulfilled/fulfilled/cancelled), `OrderItemStatus` (pending/fulfilled/partially_fulfilled/short/cancelled).
+- `inventory/constants.py` → `MovementType` (receipt/pick/adjustment/transfer/return). Picklist statuses come with the inventory module.
+- `assignment/constants.py` → `JobType`, `JobStatus`, `JobSource`, `AvailabilityStatus` + `JOB_TYPE_PERMISSION`.
 
 ## 6. Cross-module communication
 
