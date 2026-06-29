@@ -7,8 +7,8 @@
 > **Keep this file up to date.** Whenever structure, modules, conventions, or
 > status change, update the relevant section in the same change.
 >
-> Last structural update: user_auth, order, and assignment schemas implemented
-> (migrations 0001–0004); catalog + inventory still placeholders.
+> Last structural update: user_auth, order, assignment, and catalog schemas
+> implemented (migrations 0001–0005); inventory still placeholder.
 
 ---
 
@@ -66,7 +66,7 @@ wms-v2-backend/
 ├── alembic/
 │   ├── env.py              # imports app.models so autogenerate sees all tables
 │   ├── script.py.mako      # migration template
-│   └── versions/           # 0001_user_auth, 0002_order, 0003_assignment, 0004_allocation
+│   └── versions/           # 0001_user_auth … 0005_catalog
 ├── tests/
 │   └── test_health.py      # sample tests for /health and /
 └── app/
@@ -108,7 +108,7 @@ handlers.py    # event subscriptions this module REACTS to (only where useful)
 
 ## 5. Modules
 
-| Module | Responsibility | API prefix | Owned tables (catalog/inventory still planned) | Publishes | Subscribes |
+| Module | Responsibility | API prefix | Owned tables (inventory still planned) | Publishes | Subscribes |
 |--------|----------------|-----------|------------------------|-----------|------------|
 | `user_auth` | Users, dealers, roles, authentication/authorization | `/api/v1/auth` | users, roles, permissions, user_roles, role_permissions, refresh_tokens, user_warehouse_access, dealers | — | — |
 | `catalog` | SKUs + attributes (name, size, description), images, categories | `/api/v1/catalog` | skus, sku_images, categories | — | — |
@@ -338,7 +338,32 @@ to be built with that module; a picking job points at it via `source_id`.
 table; `job_status_history` kept; picklist deferred to inventory; added
 `inventory:stack` to the RBAC catalog (admin + manager).
 
-## 14. Current status
+## 14. Data model — catalog (implemented)
+
+Migration: `alembic/versions/0005_catalog_schema.py` (rev `0005_catalog`).
+
+Catalog is product master data. A **SKU** is a sellable item (flat model — no
+product/variant split). Other modules reference a SKU by plain `sku_id`;
+`order_items` snapshot `sku_code`/`name`/`uom` at order time. **Stock levels are
+NOT here** — they belong to the inventory module.
+
+**Tables (3):**
+
+| Table | Purpose |
+|-------|---------|
+| `skus` | sku_code (unique), name, description, nickname, category_id, uom, size, weight, barcode (unique, for scanning), hsn_code, price, is_active |
+| `categories` | name (unique), parent_id (self-FK → optional hierarchy), description, is_active |
+| `sku_images` | sku_id (FK), url (S3 object), alt_text, is_primary, sort_order — multiple images per SKU |
+
+**Cross-module references:** none outward. Within-module FKs only:
+`skus.category_id → categories`, `sku_images.sku_id → skus`,
+`categories.parent_id → categories`.
+
+**Decisions:** flat SKU model (matches v1's `product`); optional category tree via
+`parent_id`; multiple images per SKU (S3 URLs); `uom` is free-form text; price is
+a reference/MRP (nullable). No domain enums (status is the `is_active` boolean).
+
+## 15. Current status
 
 - ✅ Scaffold: FastAPI app, config, DB session, Alembic, Docker, health checks, tests.
 - ✅ 5 module skeletons with routers, service/models/schemas stubs, enums, events.
@@ -346,12 +371,12 @@ table; `job_status_history` kept; picklist deferred to inventory; added
 - ✅ `user_auth` schema: models + migration `0001_user_auth` + RBAC seed (validated on SQLite: migration up/down OK, seed idempotent).
 - ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history).
 - ✅ `assignment` schema: models + migrations `0003_assignment` (jobs unified work queue, job_status_history, worker_availability) + `0004_allocation` (allocation_policies: per-warehouse ratio/time-of-day mix); inventory emits TransferInCompleted/PicklistGenerated/PickingCompleted → assignment creates jobs (validated on SQLite: chain 0001→0004 up/down OK).
-- ⬜ `catalog` + `inventory` schemas: models still placeholders. Picklist (`picklists`/`picklist_items`) designed but to be built with the inventory module.
+- ✅ `catalog` schema: models + migration `0005_catalog` (skus, categories, sku_images) (validated on SQLite: chain 0001→0005 up/down OK).
+- ⬜ `inventory` schema: models still placeholder. Picklist (`picklists`/`picklist_items`) + stock + ledger to be built here.
 - ⬜ APIs/services everywhere are still stubs (auth/JWT, order place/approve, job create/assign, etc.).
 - ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
 
 ### Suggested next steps
-1. `catalog` schema (SKUs) — so order_items.sku_id resolves to real products.
-2. `inventory` schema — stock + append-only ledger + **picklists/picklist_items** (the post-approval fulfillment plan + transfer-in/stacking sources).
-3. `user_auth` auth flow: password hashing + JWT login + refresh-token rotation; then permission-guarded endpoints.
-4. Services that publish the events: order place/approve, inventory picklist generation, assignment job create/auto-assign.
+1. `inventory` schema — stock + append-only ledger + locations + **picklists/picklist_items** (the post-approval fulfillment plan + transfer-in/stacking sources). Last schema module.
+2. `user_auth` auth flow: password hashing + JWT login + refresh-token rotation; then permission-guarded endpoints.
+3. Services that publish the events: order place/approve, inventory picklist generation, assignment job create/auto-assign.
