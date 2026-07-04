@@ -1,12 +1,40 @@
 """Public business logic for the inventory module.
 
-Exposes operations the assignment module and order module rely on, e.g. creating
-warehouse tasks, assigning a task to a worker, and applying stock movements.
-Keep models/schemas private to this module.
+This slice only exposes warehouse master-data operations (needed to validate
+order.warehouse_id and user_warehouse_access.warehouse_id). Stock/ledger/
+picklist operations are added when that part of the module is built.
 """
 
-# Define service functions/classes here as features are built, e.g.:
-#
-# def create_task(db, task_type, order_id=None) -> ...: ...
-# def assign_task(db, task_id: int, worker_id: int) -> ...: ...
-# def apply_movement(db, sku_id, location_id, qty, movement_type) -> ...: ...
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.modules.inventory.models import Warehouse
+
+
+class ConflictError(Exception):
+    """Unique constraint violation (warehouse code taken)."""
+
+
+def get_warehouse(db: Session, warehouse_id: int) -> Warehouse | None:
+    return db.get(Warehouse, warehouse_id)
+
+
+def warehouse_exists(db: Session, warehouse_id: int) -> bool:
+    wh = db.get(Warehouse, warehouse_id)
+    return wh is not None and wh.is_active
+
+
+def list_warehouses(db: Session) -> list[Warehouse]:
+    return list(
+        db.scalars(select(Warehouse).where(Warehouse.is_active).order_by(Warehouse.name)).all()
+    )
+
+
+def create_warehouse(db: Session, *, code: str, name: str, address: str | None) -> Warehouse:
+    if db.scalar(select(Warehouse).where(Warehouse.code == code)):
+        raise ConflictError(f"warehouse code '{code}' already exists")
+    wh = Warehouse(code=code, name=name, address=address)
+    db.add(wh)
+    db.commit()
+    db.refresh(wh)
+    return wh

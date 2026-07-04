@@ -4,7 +4,15 @@ Other modules call these functions to resolve SKU details (order line items,
 inventory stock keyed by SKU, ...). Keep models/schemas private to this module.
 """
 
-# Define service functions/classes here as features are built, e.g.:
-#
-# def get_sku(db, sku_id: int) -> ...: ...
-# def sku_exists(db, sku_id: int) -> bool: ...
+from sqlalchemy.orm import Session
+
+from app.modules.catalog.models import Sku
+
+
+def get_sku(db: Session, sku_id: int) -> Sku | None:
+    return db.get(Sku, sku_id)
+
+
+def sku_exists(db: Session, sku_id: int) -> bool:
+    sku = db.get(Sku, sku_id)
+    return sku is not None and sku.is_active

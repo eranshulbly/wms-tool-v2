@@ -4,6 +4,10 @@ A **modular monolith**: one deployable FastAPI app today, structured so each
 module can be extracted into its own service when scale demands it — with
 minimal code change.
 
+> For what's actually implemented vs. still a schema/stub, see
+> [AI_CONTEXT.md](../AI_CONTEXT.md) §16 (Current status) — this file describes
+> the durable design, not a point-in-time build status.
+
 ## Modules
 
 | Module | Responsibility | API prefix | Future service |

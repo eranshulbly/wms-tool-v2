@@ -4,11 +4,14 @@ Run once after migrations (e.g. a CLI command or app startup). Safe to re-run:
 it only inserts what's missing, and never overwrites admin customisations.
 """
 
+import os
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.user_auth.constants import DEFAULT_ROLE_PERMISSIONS, PermissionCode
-from app.modules.user_auth.models import Permission, Role, RolePermission
+from app.core.security import hash_password
+from app.modules.user_auth.constants import DEFAULT_ROLE_PERMISSIONS, PermissionCode, UserStatus
+from app.modules.user_auth.models import Permission, Role, RolePermission, User, UserRole
 
 
 def seed_rbac(db: Session) -> None:
@@ -42,4 +45,33 @@ def seed_rbac(db: Session) -> None:
             if pid not in linked:
                 db.add(RolePermission(role_id=role.role_id, permission_id=pid))
 
+    db.commit()
+
+
+def seed_first_admin(db: Session) -> None:
+    """Creates one admin user from FIRST_ADMIN_USERNAME/EMAIL/PASSWORD env vars,
+    only if the users table is empty. Safe to call on every startup (no-op once
+    any user exists). This keeps "create the very first user" off the HTTP
+    surface entirely — no unauthenticated admin-creation endpoint to secure or
+    remove later. Requires seed_rbac to have already run (needs the admin role).
+    """
+    if db.scalar(select(User)) is not None:
+        return
+    username = os.environ.get("FIRST_ADMIN_USERNAME")
+    email = os.environ.get("FIRST_ADMIN_EMAIL")
+    password = os.environ.get("FIRST_ADMIN_PASSWORD")
+    if not (username and email and password):
+        return  # nothing to do; operator must set env vars to bootstrap
+
+    admin_role = db.scalar(select(Role).where(Role.name == "admin"))
+    user = User(
+        username=username,
+        email=email,
+        password_hash=hash_password(password),
+        status=UserStatus.ACTIVE.value,
+    )
+    db.add(user)
+    db.flush()
+    if admin_role is not None:
+        db.add(UserRole(user_id=user.user_id, role_id=admin_role.role_id))
     db.commit()

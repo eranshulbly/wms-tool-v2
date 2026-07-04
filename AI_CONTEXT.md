@@ -8,7 +8,12 @@
 > status change, update the relevant section in the same change.
 >
 > Last structural update: user_auth, order, assignment, and catalog schemas
-> implemented (migrations 0001–0005); inventory still placeholder.
+> implemented (migrations 0001–0005); inventory has a minimal `warehouses`
+> table (migration 0006). user_auth auth flow (login/JWT/RBAC enforcement),
+> inventory warehouse CRUD-light, and the full order lifecycle (create/
+> approve/reject/cancel/list/get) are now implemented end-to-end. Stock/
+> ledger/picklists in inventory, and the `in_fulfillment`→`fulfilled`
+> transitions in order, remain future work.
 
 ---
 
@@ -66,15 +71,20 @@ wms-v2-backend/
 ├── alembic/
 │   ├── env.py              # imports app.models so autogenerate sees all tables
 │   ├── script.py.mako      # migration template
-│   └── versions/           # 0001_user_auth … 0005_catalog
+│   └── versions/           # 0001_user_auth … 0006_inventory_warehouses
 ├── tests/
-│   └── test_health.py      # sample tests for /health and /
+│   ├── conftest.py         # in-memory SQLite fixtures (engine/db_session/client/seeded_db)
+│   ├── test_health.py      # sample tests for /health and /
+│   ├── test_auth.py
+│   ├── test_orders.py
+│   └── test_inventory.py
 └── app/
     ├── __init__.py
-    ├── main.py             # create_app(): mounts routers, registers event handlers
+    ├── main.py             # create_app(): mounts routers, registers event handlers + startup seed
     ├── core/
-    │   ├── config.py       # Settings (env-driven): app_name, environment, database_url
-    │   └── database.py     # engine, SessionLocal, Base (DeclarativeBase), get_db()
+    │   ├── config.py       # Settings (env-driven): app_name, environment, database_url, jwt_*
+    │   ├── database.py     # engine, SessionLocal, Base (DeclarativeBase), get_db()
+    │   └── security.py     # password hashing (bcrypt) + JWT encode/decode (pyjwt)
     ├── api/
     │   └── routes/
     │       └── health.py   # /health (liveness), /health/db (readiness)
@@ -106,19 +116,23 @@ events.py      # domain events this module PUBLISHES   (only where useful)
 handlers.py    # event subscriptions this module REACTS to (only where useful)
 ```
 
+`user_auth` additionally has `dependencies.py` — FastAPI-specific auth
+dependencies (`get_current_user`, `require_permission`), kept out of
+`service.py` so that file stays framework-agnostic like every other module's.
+
 ## 5. Modules
 
-| Module | Responsibility | API prefix | Owned tables (inventory still planned) | Publishes | Subscribes |
+| Module | Responsibility | API prefix | Owned tables (stock/ledger/picklists still planned) | Publishes | Subscribes |
 |--------|----------------|-----------|------------------------|-----------|------------|
 | `user_auth` | Users, dealers, roles, authentication/authorization | `/api/v1/auth` | users, roles, permissions, user_roles, role_permissions, refresh_tokens, user_warehouse_access, dealers | — | — |
 | `catalog` | SKUs + attributes (name, size, description), images, categories | `/api/v1/catalog` | skus, sku_images, categories | — | — |
 | `order` | Order creation, status lifecycle, links to dealer & SKUs | `/api/v1/orders` | orders, order_items, order_status_history | `OrderSubmitted`, `OrderApproved`, `OrderRejected`, `OrderCancelled`, `OrderStatusChanged` | — |
-| `inventory` | Stock, ledger, locations, picklists, stock movement (warehouse ops) | `/api/v1/inventory` | stock, inventory_transactions (ledger), locations, picklists, picklist_items | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` | — |
+| `inventory` | Warehouses (implemented); stock, ledger, locations, picklists, stock movement (still planned) | `/api/v1/inventory` | warehouses; stock, inventory_transactions (ledger), locations, picklists, picklist_items still planned | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` | — |
 | `assignment` | Auto-assign work (the single job queue) to free workers | `/api/v1/assignment` | jobs, job_status_history, worker_availability, allocation_policies | `JobCreated`, `JobAssigned`, `JobCompleted` | `TransferInCompleted`, `PicklistGenerated`, `PickingCompleted` |
 
-Each module currently exposes a `GET <prefix>` status stub (e.g. `GET /api/v1/orders`
-→ `{"module": "order", "status": "ok"}`) to confirm wiring. Real endpoints/models
-are added feature by feature.
+`user_auth`, `order`, and `inventory`'s warehouse endpoints now have real
+implementations (see §11/§12/§16 below). `catalog` and `assignment` still
+only expose the `GET <prefix>` module-status stub beyond their schemas.
 
 ### Domain enums already defined
 - `user_auth/constants.py` → `UserStatus`, `DealerStatus`, `PermissionCode` (RBAC catalog) + `DEFAULT_ROLE_PERMISSIONS`.
@@ -245,6 +259,22 @@ statuses are VARCHAR backed by app-level `StrEnum`s (`UserStatus`, `DealerStatus
 `dispatcher`, `viewer` — see `DEFAULT_ROLE_PERMISSIONS` in `constants.py`.
 (Permission codes include `inventory:stack`, used by stacking jobs.)
 
+**Auth flow (implemented):** `app/core/security.py` has password hashing
+(bcrypt) and JWT encode/decode (pyjwt, HS256). `POST /api/v1/auth/login` and
+`/refresh` issue an access token (permissions embedded in claims) + a refresh
+token (only its SHA-256 hash is stored in `refresh_tokens`; refresh rotates —
+old token is revoked when a new one is issued). `app/modules/user_auth/dependencies.py`
+provides `get_current_user` (decodes the bearer token; re-queries warehouse
+access live so scoping changes apply immediately, while permissions are fixed
+until next login/refresh) and `require_permission(code)` for route guards.
+`POST /auth/users` and `/auth/dealers` are minimal admin-gated creation
+endpoints (`user:manage`/`dealer:manage`). Since a fresh DB has no user with
+any permission, `bootstrap.seed_first_admin(db)` creates one admin from
+`FIRST_ADMIN_USERNAME`/`EMAIL`/`PASSWORD` env vars (no-op once any user
+exists) — called alongside `seed_rbac` from a FastAPI startup event in
+`app/main.py` (deferred to the startup event, not run at import time, so
+importing the app in tests doesn't require a live database).
+
 ## 12. Data model — order (implemented)
 
 Migration: `alembic/versions/0002_order_schema.py` (rev `0002_order`, after `0001_user_auth`).
@@ -280,6 +310,22 @@ inventory picklist + assignment), `OrderRejected`, `OrderCancelled`,
 **Finalised decisions:** whole-order approval (no per-item qty adjustment); no
 draft stage (created `submitted`); status-history table kept; quantities only
 (price columns reserved/nullable).
+
+**API (implemented):** `POST /api/v1/orders` (create — validates dealer via
+`user_auth.service.dealer_exists`, warehouse via `inventory.service.warehouse_exists`,
+each SKU via `catalog.service.get_sku`, snapshotting sku_code/name/uom onto the
+order item), `GET /orders/list` (filterable by status/dealer_id, warehouse-scoped
+per the caller's `user_warehouse_access` unless they hold `warehouse:all`),
+`GET /orders/{id}` (detail with items), `POST /orders/{id}/{approve,reject,cancel}`.
+`order_number` is `ORD-{order_id:06d}`, assigned after `db.flush()` — safe
+under concurrent inserts since `order_id` assignment is atomic at the DB level,
+with no counter table or extra locking needed.
+
+**Known simplification:** approve/reject/cancel all require the same
+`order:write` permission as create — there is no separate `order:approve`
+code. This is intentional, not an oversight: no such code exists in the
+seeded RBAC catalog, and splitting it later is a pure data change (add an
+enum value, reseed, reassign to specific roles) with zero migration impact.
 
 ## 13. Data model — assignment (implemented)
 
@@ -363,7 +409,27 @@ NOT here** — they belong to the inventory module.
 `parent_id`; multiple images per SKU (S3 URLs); `uom` is free-form text; price is
 a reference/MRP (nullable). No domain enums (status is the `is_active` boolean).
 
-## 15. Current status
+## 15. Data model — inventory (minimal: warehouses only)
+
+Migration: `alembic/versions/0006_inventory_warehouses.py` (rev
+`0006_inventory_warehouses`, after `0005_catalog`).
+
+Added just enough for `order.warehouse_id` and `user_warehouse_access.warehouse_id`
+to validate against a real table, without building stock/ledger/picklists yet.
+
+**Table (1):** `warehouses` — code (unique), name, address, is_active, timestamps.
+
+**API:** `GET /api/v1/inventory/warehouses` (gated `inventory:read`), `POST
+.../warehouses` (gated `warehouse:all` — no dedicated `warehouse:manage` code
+exists). `app/modules/inventory/service.py` exposes `warehouse_exists`/
+`get_warehouse`/`list_warehouses` for other modules (used by `order`).
+
+**Still placeholder:** `stock`, `inventory_transactions` (append-only ledger),
+`locations`, `picklists`, `picklist_items` — see §8 for the correctness rules
+to apply when these are built (atomic conditional updates, `SELECT ... FOR
+UPDATE`, idempotency keys).
+
+## 16. Current status
 
 - ✅ Scaffold: FastAPI app, config, DB session, Alembic, Docker, health checks, tests.
 - ✅ 5 module skeletons with routers, service/models/schemas stubs, enums, events.
@@ -372,11 +438,18 @@ a reference/MRP (nullable). No domain enums (status is the `is_active` boolean).
 - ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history).
 - ✅ `assignment` schema: models + migrations `0003_assignment` (jobs unified work queue, job_status_history, worker_availability) + `0004_allocation` (allocation_policies: per-warehouse ratio/time-of-day mix); inventory emits TransferInCompleted/PicklistGenerated/PickingCompleted → assignment creates jobs (validated on SQLite: chain 0001→0004 up/down OK).
 - ✅ `catalog` schema: models + migration `0005_catalog` (skus, categories, sku_images) (validated on SQLite: chain 0001→0005 up/down OK).
-- ⬜ `inventory` schema: models still placeholder. Picklist (`picklists`/`picklist_items`) + stock + ledger to be built here.
-- ⬜ APIs/services everywhere are still stubs (auth/JWT, order place/approve, job create/assign, etc.).
+- ✅ `inventory` schema (partial): `warehouses` table + migration `0006_inventory_warehouses`. Stock, ledger, locations, picklists still placeholder.
+- ✅ `user_auth` auth flow: password hashing (bcrypt) + JWT login/refresh (rotation) + `get_current_user`/`require_permission` dependencies; admin-gated user/dealer creation; env-var-gated first-admin bootstrap.
+- ✅ `order` APIs: create (with dealer/warehouse/SKU validation + snapshotting) / approve / reject / cancel / list (warehouse-scoped) / get, each publishing its documented event.
+- ✅ Test suite: `tests/conftest.py` (in-memory SQLite fixtures) + `tests/test_orders.py`, `tests/test_auth.py`, `tests/test_inventory.py` (35 tests total, alongside the original `tests/test_health.py`).
+- ⬜ `inventory`: stock, append-only ledger, locations, picklists/picklist_items still to be built — this blocks the `order` module's `in_fulfillment`→`fulfilled` transitions and `assignment`'s job-creation TODOs in `handlers.py`.
+- ⬜ `catalog`/`assignment` still only expose their module-status stub beyond schemas — no SKU create/update endpoint yet, no job-assignment engine logic yet.
+- ⬜ Purchase orders placed *with* Ebco (a future `procurement` module) — not started.
+- ⬜ Status/reporting dashboard — not started.
 - ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
 
 ### Suggested next steps
-1. `inventory` schema — stock + append-only ledger + locations + **picklists/picklist_items** (the post-approval fulfillment plan + transfer-in/stacking sources). Last schema module.
-2. `user_auth` auth flow: password hashing + JWT login + refresh-token rotation; then permission-guarded endpoints.
-3. Services that publish the events: order place/approve, inventory picklist generation, assignment job create/auto-assign.
+1. `inventory` schema — stock + append-only ledger + locations + **picklists/picklist_items** (the post-approval fulfillment plan + transfer-in/stacking sources). This unblocks `order`'s `in_fulfillment`/`fulfilled` transitions and `assignment`'s job-creation handlers.
+2. `catalog` SKU create/update endpoints — there is currently no way to create a SKU via the API (same bootstrapping gap warehouses/dealers had, structurally identical fix to the warehouse-create endpoint).
+3. `procurement` module — purchase orders placed with Ebco (draft → sent → partially received → closed), replenishing stock on receipt.
+4. Status/reporting dashboard — read-only aggregation across `order`/`inventory`/`assignment` once there's real data flowing through them.

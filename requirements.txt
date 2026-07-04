@@ -6,6 +6,8 @@ psycopg[binary]>=3.1
 pydantic>=2.7
 pydantic-settings>=2.3
 python-dotenv>=1.0
+pyjwt>=2.9
+bcrypt>=4.2
 
 # dev / test
 pytest>=8.0

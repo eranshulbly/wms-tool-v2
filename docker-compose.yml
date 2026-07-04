@@ -20,6 +20,10 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://wms:wms@db:5432/wms_v2
       ENVIRONMENT: development
+      JWT_SECRET: dev-secret-change-me-in-production-please
+      FIRST_ADMIN_USERNAME: admin
+      FIRST_ADMIN_EMAIL: admin@example.com
+      FIRST_ADMIN_PASSWORD: changeme123
     ports:
       - "8000:8000"
     depends_on:
