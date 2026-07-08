@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 14
 
+    # First-admin bootstrap (see user_auth.bootstrap.seed_first_admin) — unset
+    # by default so a fresh DB with no vars configured just no-ops.
+    first_admin_username: str | None = None
+    first_admin_email: str | None = None
+    first_admin_password: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:
