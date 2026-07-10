@@ -405,7 +405,13 @@ views.orders = async function () {
 async function orderDetailModal(id) {
   try {
     const o = await api('/orders/' + id);
-    const items = (o.items || []).map(it => `<div class="detail-row"><span>${esc(it.product_name || skuName(it.sku_id))} <span class="muted">(${esc(it.sku_code || skuCode(it.sku_id))})</span></span><span class="mono">${num(it.quantity_requested)} ${esc(it.uom||'')}</span></div>`).join('');
+    const showFulfilled = ['fulfilled','partially_fulfilled'].includes(o.status);
+    const items = (o.items || []).map(it => {
+      const right = showFulfilled
+        ? `<span class="mono">${num(it.quantity_fulfilled ?? 0)} / ${num(it.quantity_requested)} ${esc(it.uom||'')}</span>`
+        : `<span class="mono">${num(it.quantity_requested)} ${esc(it.uom||'')}</span>`;
+      return `<div class="detail-row"><span>${esc(it.product_name || skuName(it.sku_id))} <span class="muted">(${esc(it.sku_code || skuCode(it.sku_id))})</span></span>${right}</div>`;
+    }).join('');
     const body = `
       <div class="detail-row"><span class="k">Order</span><span class="mono">${esc(o.order_number)}</span></div>
       <div class="detail-row"><span class="k">Dealer</span><span>${esc(dealerName(o.dealer_id))}</span></div>
@@ -413,7 +419,7 @@ async function orderDetailModal(id) {
       <div class="detail-row"><span class="k">Status</span><span><span class="badge ${o.status}">${esc(o.status.replace('_',' '))}</span></span></div>
       ${o.notes ? `<div class="detail-row"><span class="k">Notes</span><span>${esc(o.notes)}</span></div>` : ''}
       ${o.rejection_reason ? `<div class="detail-row"><span class="k">Rejection</span><span>${esc(o.rejection_reason)}</span></div>` : ''}
-      <div class="section-label">Line items</div>${items || '<span class="muted">No items</span>'}`;
+      <div class="section-label">Line items${showFulfilled ? ' (picked / ordered)' : ''}</div>${items || '<span class="muted">No items</span>'}`;
     const foot = [];
     if (o.status === 'submitted') {
       foot.push(footBtn('Approve', 'green', async () => { await orderAction(id, 'approve'); }));
@@ -421,6 +427,9 @@ async function orderDetailModal(id) {
         const reason = prompt('Reason for rejection?'); if (reason == null) return;
         await orderAction(id, 'reject', { reason: reason || 'No reason given' });
       }));
+    }
+    if (o.status === 'approved') {
+      foot.push(footBtn('Fulfil order', 'green', () => fulfilModal(o)));
     }
     if (['submitted','approved'].includes(o.status)) {
       foot.push(footBtn('Cancel order', 'secondary', async () => {
@@ -430,6 +439,36 @@ async function orderDetailModal(id) {
     }
     foot.push(footBtn('Close', 'ghost', closeModal));
     openModal('Order ' + o.order_number, body, foot);
+  } catch (e) { toast(e.message, true); }
+}
+
+// Confirm picking for an approved order: shows the picklist, lets you enter how
+// many of each item were actually picked, then draws down stock + fulfils.
+async function fulfilModal(order) {
+  try {
+    let pls = await api('/inventory/picklists?order_id=' + order.order_id);
+    let pl = pls[0];
+    if (!pl) pl = await api('/inventory/picklists/generate', 'POST', { order_id: order.order_id });
+
+    const rows = pl.items.map(it =>
+      `<div class="lineitem" data-item="${it.picklist_item_id}" style="grid-template-columns:1fr 90px">
+        <div>${esc(it.product_name || skuName(it.sku_id))}<br><span class="muted mono" style="font-size:12px">${esc(it.sku_code || skuCode(it.sku_id))} · need ${num(it.quantity_to_pick)}</span></div>
+        <input class="li-pick" type="number" min="0" value="${it.quantity_to_pick}" />
+      </div>`
+    ).join('');
+    const body = `<p class="muted" style="margin-top:0">Enter how many units were actually picked. Picking draws these down from stock. Short picks mark the order <b>partially fulfilled</b>.</p>
+      <div class="section-label">Picklist #${pl.picklist_id}</div>${rows}`;
+    const confirm = footBtn('Confirm pick & fulfil', 'green', async () => {
+      const picks = [...document.querySelectorAll('#modal-body .lineitem')].map(r => ({
+        picklist_item_id: Number(r.dataset.item),
+        quantity_picked: Math.max(0, Number(r.querySelector('.li-pick').value) || 0),
+      }));
+      try {
+        const done = await api(`/inventory/picklists/${pl.picklist_id}/complete`, 'POST', { picks });
+        toast('Order fulfilled'); closeModal(); views.orders();
+      } catch (e) { toast(e.message, true); }
+    });
+    openModal('Fulfil ' + order.order_number, body, [confirm, footBtn('Back', 'ghost', () => orderDetailModal(order.order_id))]);
   } catch (e) { toast(e.message, true); }
 }
 

@@ -10,13 +10,27 @@ Stock/ledger operations other modules rely on:
     - receive_stock / adjust_stock   (mutating; write ledger + stock atomically)
 """
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.modules.catalog import service as catalog_service
-from app.modules.inventory.constants import MovementType
-from app.modules.inventory.models import InventoryTransaction, Stock, Warehouse
+from app.modules.inventory.constants import (
+    MovementType,
+    PicklistItemStatus,
+    PicklistStatus,
+)
+from app.modules.inventory.events import PickingCompleted
+from app.modules.inventory.models import (
+    InventoryTransaction,
+    Picklist,
+    PicklistItem,
+    Stock,
+    Warehouse,
+)
+from app.shared.events import event_bus
 
 
 class ConflictError(Exception):
@@ -25,6 +39,10 @@ class ConflictError(Exception):
 
 class ValidationError(Exception):
     """A referenced warehouse/SKU doesn't exist or isn't active."""
+
+
+class NotFoundError(Exception):
+    pass
 
 
 class InsufficientStock(Exception):
@@ -146,10 +164,14 @@ def _apply_movement(
     reference_id: int | None = None,
     notes: str | None = None,
     idempotency_key: str | None = None,
+    commit: bool = True,
 ) -> InventoryTransaction:
     """Apply a signed stock delta: append one ledger row + update the derived
     stock row, atomically. Validates the warehouse and SKU. Returns the ledger
-    transaction. Raises InsufficientStock if a reduction would go negative."""
+    transaction. Raises InsufficientStock if a reduction would go negative.
+
+    commit=False lets a caller batch several movements (+ other changes) into
+    one transaction and commit once — used by picklist completion."""
     if not warehouse_exists(db, warehouse_id):
         raise ValidationError(f"warehouse {warehouse_id} not found or inactive")
     if not catalog_service.sku_exists(db, sku_id):
@@ -192,8 +214,11 @@ def _apply_movement(
         notes=notes,
     )
     db.add(txn)
-    db.commit()
-    db.refresh(txn)
+    if commit:
+        db.commit()
+        db.refresh(txn)
+    else:
+        db.flush()
     return txn
 
 
@@ -251,3 +276,157 @@ def adjust_stock(
         notes=notes,
         idempotency_key=idempotency_key,
     )
+
+
+# ---- picklists (order fulfilment) ----
+
+
+def get_picklist(db: Session, picklist_id: int) -> Picklist | None:
+    return db.scalar(
+        select(Picklist)
+        .where(Picklist.picklist_id == picklist_id)
+        .options(selectinload(Picklist.items))
+    )
+
+
+def get_picklist_for_order(db: Session, order_id: int) -> Picklist | None:
+    return db.scalar(
+        select(Picklist)
+        .where(Picklist.order_id == order_id)
+        .options(selectinload(Picklist.items))
+    )
+
+
+def list_picklists(
+    db: Session, *, warehouse_id: int | None = None, status: str | None = None,
+    limit: int = 100, offset: int = 0,
+) -> list[Picklist]:
+    stmt = (
+        select(Picklist)
+        .order_by(Picklist.picklist_id.desc())
+        .options(selectinload(Picklist.items))
+        .limit(limit)
+        .offset(offset)
+    )
+    if warehouse_id is not None:
+        stmt = stmt.where(Picklist.warehouse_id == warehouse_id)
+    if status:
+        stmt = stmt.where(Picklist.status == status)
+    return list(db.scalars(stmt).all())
+
+
+def generate_picklist(
+    db: Session,
+    *,
+    order_id: int,
+    warehouse_id: int,
+    items: list[dict],
+    notes: str | None = None,
+    commit: bool = True,
+) -> Picklist:
+    """Create a picklist mirroring an order's line items. Idempotent per order:
+    returns the existing picklist if one already exists. `items` is a list of
+    {sku_id, quantity, sku_code?, product_name?}. Does NOT reserve stock (stock
+    is checked/decremented at pick completion). commit=False lets the caller
+    (order approval) create it inside the approval transaction."""
+    existing = get_picklist_for_order(db, order_id)
+    if existing is not None:
+        return existing
+
+    picklist = Picklist(
+        order_id=order_id,
+        warehouse_id=warehouse_id,
+        status=PicklistStatus.PENDING.value,
+        notes=notes,
+    )
+    db.add(picklist)
+    db.flush()  # assign picklist_id
+    for it in items:
+        db.add(
+            PicklistItem(
+                picklist_id=picklist.picklist_id,
+                sku_id=it["sku_id"],
+                sku_code=it.get("sku_code"),
+                product_name=it.get("product_name"),
+                quantity_to_pick=it["quantity"],
+                quantity_picked=0,
+                status=PicklistItemStatus.PENDING.value,
+            )
+        )
+    if commit:
+        db.commit()
+        db.refresh(picklist)
+    else:
+        db.flush()
+    return picklist
+
+
+def complete_picklist(
+    db: Session,
+    *,
+    picklist_id: int,
+    picks: list[dict],
+    picked_by: int | None,
+) -> Picklist:
+    """Confirm picking: draw down stock for each picked item (append-only PICK
+    ledger rows), mark the picklist completed, and sync the order's fulfilment
+    (quantities + status) — all in ONE transaction.
+
+    `picks` is a list of {picklist_item_id, quantity_picked}; any item omitted
+    defaults to its full quantity_to_pick. Raises InsufficientStock (→409) if a
+    pick exceeds on-hand. Order status is updated to fulfilled (all picked in
+    full) or partially_fulfilled (any short) via order.service."""
+    picklist = get_picklist(db, picklist_id)
+    if picklist is None:
+        raise NotFoundError(f"picklist {picklist_id} not found")
+    if picklist.status == PicklistStatus.COMPLETED.value:
+        raise ValidationError("picklist already completed")
+
+    picks_by_item = {p["picklist_item_id"]: int(p["quantity_picked"]) for p in picks}
+    picked_by_sku: dict[int, int] = {}
+
+    for item in picklist.items:
+        qty = picks_by_item.get(item.picklist_item_id, item.quantity_to_pick)
+        qty = max(0, qty)
+        if qty > 0:
+            _apply_movement(
+                db,
+                warehouse_id=picklist.warehouse_id,
+                sku_id=item.sku_id,
+                delta=-qty,
+                movement_type=MovementType.PICK,
+                created_by=picked_by,
+                reference_type="picklist",
+                reference_id=picklist.picklist_id,
+                commit=False,
+            )
+        item.quantity_picked = qty
+        item.status = (
+            PicklistItemStatus.PICKED.value
+            if qty >= item.quantity_to_pick
+            else PicklistItemStatus.SHORT.value
+        )
+        picked_by_sku[item.sku_id] = picked_by_sku.get(item.sku_id, 0) + qty
+
+    picklist.status = PicklistStatus.COMPLETED.value
+    picklist.completed_at = datetime.now(UTC)
+
+    # Sync the order's fulfilment (order owns its tables). Lazy import avoids a
+    # module-load cycle (order.service imports inventory.service at top).
+    from app.modules.order import service as order_service
+
+    order_service.apply_fulfillment(
+        db, picklist.order_id, picked_by_sku, changed_by=picked_by, commit=False
+    )
+
+    db.commit()
+    db.refresh(picklist)
+
+    event_bus.publish(
+        PickingCompleted(
+            picklist_id=picklist.picklist_id,
+            order_id=picklist.order_id,
+            warehouse_id=picklist.warehouse_id,
+        )
+    )
+    return picklist

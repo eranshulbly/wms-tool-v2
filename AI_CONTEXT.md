@@ -445,11 +445,31 @@ admin/manager/dispatcher) — no dedicated `inventory:receive` code exists;
 splitting later is a pure RBAC data change. Consistent with the `order:write`
 decision (§12).
 
-**Still to build:** `locations`, `picklists`, `picklist_items`, and the
-order-approval → picklist → picking-job event flow (the `assignment` module
-already subscribes to `PicklistGenerated`/`PickingCompleted`, waiting for
-inventory to publish them). Order fulfillment (`in_fulfillment`→`fulfilled`)
-depends on this.
+**Picklists / fulfilment (migration 0008 — `picklists`, `picklist_items`):**
+Approving an order (`order.service.approve_order`) generates a picklist in the
+SAME transaction (one line per order item, status `pending`) via
+`inventory.service.generate_picklist`; `PicklistGenerated` is published for
+audit/assignment. `inventory.service.complete_picklist` confirms picking:
+draws down stock (`_apply_movement` with `MovementType.PICK`, negative delta,
+`commit=False` per item), marks the picklist completed, and calls
+`order.service.apply_fulfillment` (lazy import — avoids the module-load cycle
+since order.service imports inventory.service at top) to set each
+`order_items.quantity_fulfilled` + the order status to `fulfilled` (all picked)
+or `partially_fulfilled` (any shortfall) — all one transaction. Then publishes
+`PickingCompleted`. Endpoints: `GET /inventory/picklists[?order_id=]`,
+`GET /inventory/picklists/{id}`, `POST /inventory/picklists/generate`
+(`inventory:move`), `POST /inventory/picklists/{id}/complete` (`inventory:pick`).
+
+**Design note:** the approve→picklist→fulfil path is synchronous + atomic via
+direct `service.py` calls (not the pure event choreography the original design
+sketched) — chosen for reliability/atomicity in the monolith. Events are still
+published so the flow can become truly async on a future service split. No
+stock reservation at approval time (checked/drawn down at pick).
+
+**Still to build:** `locations` (bin-level storage); multi-picklist / partial
+picking over time (`in_fulfillment` intermediate status is reserved for this);
+the worker-assignment engine (jobs) that would turn `PicklistGenerated` into an
+assigned picking job — `assignment.handlers` still just logs these events.
 
 ## 16. Current status
 
@@ -460,11 +480,12 @@ depends on this.
 - ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history).
 - ✅ `assignment` schema: models + migrations `0003_assignment` (jobs unified work queue, job_status_history, worker_availability) + `0004_allocation` (allocation_policies: per-warehouse ratio/time-of-day mix); inventory emits TransferInCompleted/PicklistGenerated/PickingCompleted → assignment creates jobs (validated on SQLite: chain 0001→0004 up/down OK).
 - ✅ `catalog` schema: models + migration `0005_catalog` (skus, categories, sku_images) (validated on SQLite: chain 0001→0005 up/down OK).
-- ✅ `inventory`: `warehouses` (0006) + `stock`/`inventory_transactions` (0007). Receive/adjust/view stock + append-only ledger, atomic with negative-stock guard + idempotency. Locations/picklists still to build.
+- ✅ `inventory`: `warehouses` (0006) + `stock`/`inventory_transactions` (0007) + `picklists`/`picklist_items` (0008). Receive/adjust/view stock + append-only ledger (atomic, negative-stock guard, idempotency); order fulfilment loop (approve→picklist→pick→stock draw-down→fulfilled). Locations still to build.
 - ✅ `user_auth` auth flow: password hashing (bcrypt) + JWT login/refresh (rotation) + `get_current_user`/`require_permission` dependencies; admin-gated user/dealer creation; first-admin bootstrap (from Settings — env vars or `.env`).
-- ✅ `order` APIs: create (with dealer/warehouse/SKU validation + snapshotting) / approve / reject / cancel / list (warehouse-scoped) / get, each publishing its documented event.
+- ✅ `order` APIs: create / approve (generates picklist) / reject / cancel / list (warehouse-scoped) / get, each publishing its event. Fulfilment reaches `fulfilled`/`partially_fulfilled` via inventory pick completion (`apply_fulfillment`).
 - ✅ `catalog` APIs: create/list/get/update SKUs + create/list categories (`catalog:read`/`catalog:manage`).
-- ✅ Test suite: `tests/conftest.py` (in-memory SQLite fixtures) + `test_orders.py`, `test_auth.py`, `test_inventory.py`, `test_catalog.py`, `test_stock.py` — **55 tests**, alongside `test_health.py`.
+- ✅ Test suite: `tests/conftest.py` (in-memory SQLite fixtures) + `test_orders.py`, `test_auth.py`, `test_inventory.py`, `test_catalog.py`, `test_stock.py`, `test_fulfillment.py` — **63 tests**, alongside `test_health.py`.
+- ✅ Web UI (`app/web/index.html`, served at `/app`): login, overview KPIs, orders (create/approve/reject/cancel/**fulfil**), stock (receive/adjust), products, dealers, warehouses.
 - ✅ Running live: Docker Postgres + `alembic upgrade head` (chain 0001→0007) + uvicorn; admin login working.
 - ⬜ `inventory`: `locations`, `picklists`/`picklist_items` + the order-approval → picklist → picking-job event flow still to build — blocks `order`'s `in_fulfillment`→`fulfilled` transitions and `assignment`'s job-creation TODOs in `handlers.py`. (Stock decrement on pick will reuse `_apply_movement` with a negative delta.)
 - ⬜ `assignment` still only exposes its module-status stub beyond schema — no job-assignment engine logic yet.
@@ -473,7 +494,7 @@ depends on this.
 - ⬜ No frontend yet (API only). ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
 
 ### Suggested next steps
-1. `inventory` picklists — generate a picklist on `OrderApproved`, publish `PicklistGenerated`, decrement stock on pick (via `_apply_movement`), publish `PickingCompleted`; this unblocks `order` fulfillment and `assignment` job creation.
-2. `procurement` module — purchase orders placed with Ebco (draft → sent → partially received → closed), calling `inventory.service.receive_stock` on receipt.
-3. Status/reporting dashboard — read-only aggregation across `order`/`inventory` once data flows through them.
-4. A frontend — the system is API-only; non-technical staff can't use Swagger day-to-day.
+1. `procurement` module — purchase orders placed with Ebco (draft → sent → partially received → closed), calling `inventory.service.receive_stock` (with `reference_type="purchase_order"`) on receipt. This is the replenishment side of the business.
+2. Status/reporting dashboard — richer read-only aggregation / low-stock alerts across `order`/`inventory`.
+3. Edit/deactivate flows in the UI (warehouses/dealers/products currently create+list only; edits need direct DB updates today).
+4. `assignment` engine — turn `PicklistGenerated` into an assigned picking job for a worker (jobs schema already exists).

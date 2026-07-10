@@ -16,3 +16,18 @@ class MovementType(StrEnum):
     ADJUSTMENT = "adjustment"
     TRANSFER = "transfer"
     RETURN = "return"
+
+
+class PicklistStatus(StrEnum):
+    """Lifecycle of a picklist generated when an order is approved."""
+
+    PENDING = "pending"          # generated, not yet picked
+    IN_PROGRESS = "in_progress"  # partially picked
+    COMPLETED = "completed"      # picking confirmed (stock drawn down)
+    CANCELLED = "cancelled"
+
+
+class PicklistItemStatus(StrEnum):
+    PENDING = "pending"    # nothing picked yet
+    PICKED = "picked"      # picked in full
+    SHORT = "short"        # picked less than required (stock ran out)

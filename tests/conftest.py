@@ -112,6 +112,11 @@ def make_user_and_token(
 
 
 @pytest.fixture()
+def admin_token(db_session, seeded_db) -> str:
+    return make_user_and_token(db_session, "admin1", "admin")
+
+
+@pytest.fixture()
 def manager_token(db_session, seeded_db) -> str:
     return make_user_and_token(db_session, "manager1", "manager")
 

@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.modules.catalog import service as catalog_service
 from app.modules.inventory import service as inventory_service
-from app.modules.order.constants import OrderStatus
+from app.modules.inventory.events import PicklistGenerated
+from app.modules.order.constants import OrderItemStatus, OrderStatus
 from app.modules.order.events import (
     OrderApproved,
     OrderCancelled,
@@ -159,10 +160,40 @@ def approve_order(db: Session, order_id: int, approved_by: int) -> Order:
     order.approved_by = approved_by
     order.approved_at = datetime.now(UTC)
     _record_status_change(db, order, old_status, OrderStatus.APPROVED.value, approved_by)
+
+    # Generate the picklist in the SAME transaction as the approval, so an
+    # approved order always has a pick plan (no half-done state). Needs a
+    # warehouse; orders without one are approved but can't be fulfilled here.
+    picklist = None
+    if order.warehouse_id is not None:
+        picklist = inventory_service.generate_picklist(
+            db,
+            order_id=order.order_id,
+            warehouse_id=order.warehouse_id,
+            items=[
+                {
+                    "sku_id": it.sku_id,
+                    "quantity": it.quantity_requested,
+                    "sku_code": it.sku_code,
+                    "product_name": it.product_name,
+                }
+                for it in order.items
+            ],
+            commit=False,
+        )
+
     db.commit()
     db.refresh(order)
 
     event_bus.publish(OrderApproved(order_id=order.order_id, approved_by=approved_by))
+    if picklist is not None:
+        event_bus.publish(
+            PicklistGenerated(
+                picklist_id=picklist.picklist_id,
+                order_id=order.order_id,
+                warehouse_id=order.warehouse_id,
+            )
+        )
     event_bus.publish(
         OrderStatusChanged(order_id=order.order_id, old_status=old_status, new_status=order.status)
     )
@@ -209,4 +240,43 @@ def cancel_order(db: Session, order_id: int, cancelled_by: int, reason: str | No
     event_bus.publish(
         OrderStatusChanged(order_id=order.order_id, old_status=old_status, new_status=order.status)
     )
+    return order
+
+
+def apply_fulfillment(
+    db: Session,
+    order_id: int,
+    picked_by_sku: dict[int, int],
+    *,
+    changed_by: int | None,
+    commit: bool = False,
+) -> Order:
+    """Sync fulfilment outcomes onto the order after picking. Sets each item's
+    quantity_fulfilled + status and moves the order to fulfilled (everything
+    picked in full) or partially_fulfilled (any shortfall). Called by
+    inventory.complete_picklist inside its transaction, so commit defaults to
+    False. Does not publish events (the caller owns the fulfilment event)."""
+    order = get_order(db, order_id)
+    if order is None:
+        raise NotFoundError(f"order {order_id} not found")
+
+    old_status = order.status
+    all_full = True
+    for item in order.items:
+        picked = picked_by_sku.get(item.sku_id, 0)
+        item.quantity_fulfilled = picked
+        if picked >= item.quantity_requested:
+            item.status = OrderItemStatus.FULFILLED.value
+        elif picked > 0:
+            item.status = OrderItemStatus.PARTIALLY_FULFILLED.value
+            all_full = False
+        else:
+            item.status = OrderItemStatus.SHORT.value
+            all_full = False
+
+    new_status = OrderStatus.FULFILLED.value if all_full else OrderStatus.PARTIALLY_FULFILLED.value
+    _record_status_change(db, order, old_status, new_status, changed_by, "Picking completed")
+    if commit:
+        db.commit()
+        db.refresh(order)
     return order

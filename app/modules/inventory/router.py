@@ -5,7 +5,10 @@ from app.core.database import get_db
 from app.modules.inventory import service
 from app.modules.inventory.schemas import (
     AdjustStockRequest,
+    CompletePicklistRequest,
+    GeneratePicklistRequest,
     InventoryTransactionResponse,
+    PicklistResponse,
     ReceiveStockRequest,
     StockResponse,
     WarehouseCreateRequest,
@@ -146,3 +149,102 @@ def list_transactions(
             db, warehouse_id=warehouse_id, sku_id=sku_id, limit=limit, offset=offset
         )
     ]
+
+
+# ---- picklists (order fulfilment) ----
+
+
+@router.get(
+    "/picklists",
+    response_model=list[PicklistResponse],
+    dependencies=[Depends(require_permission(PermissionCode.INVENTORY_READ.value))],
+)
+def list_picklists(
+    warehouse_id: int | None = None,
+    order_id: int | None = None,
+    status: str | None = None,
+    db: Session = Depends(get_db),
+) -> list[PicklistResponse]:
+    if order_id is not None:
+        pl = service.get_picklist_for_order(db, order_id)
+        return [PicklistResponse.model_validate(pl)] if pl else []
+    return [
+        PicklistResponse.model_validate(p)
+        for p in service.list_picklists(db, warehouse_id=warehouse_id, status=status)
+    ]
+
+
+@router.get(
+    "/picklists/{picklist_id}",
+    response_model=PicklistResponse,
+    dependencies=[Depends(require_permission(PermissionCode.INVENTORY_READ.value))],
+)
+def get_picklist(picklist_id: int, db: Session = Depends(get_db)) -> PicklistResponse:
+    pl = service.get_picklist(db, picklist_id)
+    if pl is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"picklist {picklist_id} not found")
+    return PicklistResponse.model_validate(pl)
+
+
+@router.post(
+    "/picklists/generate",
+    response_model=PicklistResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission(PermissionCode.INVENTORY_MOVE.value))],
+)
+def generate_picklist(
+    payload: GeneratePicklistRequest, db: Session = Depends(get_db)
+) -> PicklistResponse:
+    # Read the order's items via the order module's public service (lazy import
+    # to avoid a module-load cycle).
+    from app.modules.order import service as order_service
+
+    order = order_service.get_order(db, payload.order_id)
+    if order is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"order {payload.order_id} not found")
+    if order.warehouse_id is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "order has no warehouse; cannot generate a picklist"
+        )
+    pl = service.generate_picklist(
+        db,
+        order_id=order.order_id,
+        warehouse_id=order.warehouse_id,
+        items=[
+            {
+                "sku_id": it.sku_id,
+                "quantity": it.quantity_requested,
+                "sku_code": it.sku_code,
+                "product_name": it.product_name,
+            }
+            for it in order.items
+        ],
+    )
+    return PicklistResponse.model_validate(pl)
+
+
+@router.post(
+    "/picklists/{picklist_id}/complete",
+    response_model=PicklistResponse,
+    dependencies=[Depends(require_permission(PermissionCode.INVENTORY_PICK.value))],
+)
+def complete_picklist(
+    picklist_id: int,
+    payload: CompletePicklistRequest,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> PicklistResponse:
+    try:
+        pl = service.complete_picklist(
+            db,
+            picklist_id=picklist_id,
+            picks=[p.model_dump() for p in payload.picks],
+            picked_by=current_user.user_id,
+        )
+    except service.NotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except service.ValidationError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except service.InsufficientStock as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return PicklistResponse.model_validate(pl)
