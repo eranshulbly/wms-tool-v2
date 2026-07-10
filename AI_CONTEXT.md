@@ -409,25 +409,47 @@ NOT here** — they belong to the inventory module.
 `parent_id`; multiple images per SKU (S3 URLs); `uom` is free-form text; price is
 a reference/MRP (nullable). No domain enums (status is the `is_active` boolean).
 
-## 15. Data model — inventory (minimal: warehouses only)
+## 15. Data model — inventory (warehouses + stock tracking)
 
-Migration: `alembic/versions/0006_inventory_warehouses.py` (rev
-`0006_inventory_warehouses`, after `0005_catalog`).
+Migrations: `0006_inventory_warehouses.py` (warehouses) and
+`0007_inventory_stock.py` (stock + ledger), after `0005_catalog`.
 
-Added just enough for `order.warehouse_id` and `user_warehouse_access.warehouse_id`
-to validate against a real table, without building stock/ledger/picklists yet.
+**Tables (3):**
 
-**Table (1):** `warehouses` — code (unique), name, address, is_active, timestamps.
+| Table | Purpose |
+|-------|---------|
+| `warehouses` | code (unique), name, address, is_active, timestamps |
+| `stock` | current on-hand qty of one SKU in one warehouse — `(warehouse_id, sku_id)` unique, `quantity`, `version` (optimistic-lock counter). Derived state. |
+| `inventory_transactions` | append-only ledger — one immutable row per stock movement: `movement_type` (receipt/pick/adjustment/transfer/return), signed `quantity_delta`, `quantity_after`, soft `reference_type`/`reference_id`, unique `idempotency_key`, `created_by`, notes. **Source of truth.** |
 
-**API:** `GET /api/v1/inventory/warehouses` (gated `inventory:read`), `POST
-.../warehouses` (gated `warehouse:all` — no dedicated `warehouse:manage` code
-exists). `app/modules/inventory/service.py` exposes `warehouse_exists`/
-`get_warehouse`/`list_warehouses` for other modules (used by `order`).
+**Correctness model (see `inventory.service`):** `inventory_transactions` is the
+append-only source of truth; `stock` is a derived fast-read materialisation
+updated in the SAME transaction as the ledger insert. `_apply_movement` locks
+the stock row (`SELECT ... FOR UPDATE`, savepoint handles the create-race),
+rejects any change that would take on-hand below zero (`InsufficientStock`),
+and honours an optional `idempotency_key` (a repeated key is a no-op returning
+the original ledger row — guards double-submitted receipts).
 
-**Still placeholder:** `stock`, `inventory_transactions` (append-only ledger),
-`locations`, `picklists`, `picklist_items` — see §8 for the correctness rules
-to apply when these are built (atomic conditional updates, `SELECT ... FOR
-UPDATE`, idempotency keys).
+**API (warehouses):** `GET/POST /api/v1/inventory/warehouses` (read gated
+`inventory:read`, create gated `warehouse:all`).
+
+**API (stock):** `POST /inventory/stock/receive` (incoming from Ebco),
+`POST /inventory/stock/adjust` (signed correction) — both gated `inventory:move`;
+`GET /inventory/stock` (+ `?warehouse_id=`), `GET /inventory/stock/{wh}/{sku}`,
+`GET /inventory/transactions` (ledger, filterable) — all gated `inventory:read`.
+Service exposes `warehouse_exists`/`get_stock`/`get_on_hand`/`list_stock`/
+`receive_stock`/`adjust_stock` for other modules.
+
+**Permission note:** stock-changing ops reuse `inventory:move` (held by
+admin/manager/dispatcher) — no dedicated `inventory:receive` code exists;
+splitting later is a pure RBAC data change. Consistent with the `order:write`
+decision (§12).
+
+**Still to build:** `locations`, `picklists`, `picklist_items`, and the
+order-approval → picklist → picking-job event flow (the `assignment` module
+already subscribes to `PicklistGenerated`/`PickingCompleted`, waiting for
+inventory to publish them). Order fulfillment (`in_fulfillment`→`fulfilled`)
+depends on this.
 
 ## 16. Current status
 
@@ -438,18 +460,20 @@ UPDATE`, idempotency keys).
 - ✅ `order` schema: models + migration `0002_order` (orders, order_items, order_status_history).
 - ✅ `assignment` schema: models + migrations `0003_assignment` (jobs unified work queue, job_status_history, worker_availability) + `0004_allocation` (allocation_policies: per-warehouse ratio/time-of-day mix); inventory emits TransferInCompleted/PicklistGenerated/PickingCompleted → assignment creates jobs (validated on SQLite: chain 0001→0004 up/down OK).
 - ✅ `catalog` schema: models + migration `0005_catalog` (skus, categories, sku_images) (validated on SQLite: chain 0001→0005 up/down OK).
-- ✅ `inventory` schema (partial): `warehouses` table + migration `0006_inventory_warehouses`. Stock, ledger, locations, picklists still placeholder.
-- ✅ `user_auth` auth flow: password hashing (bcrypt) + JWT login/refresh (rotation) + `get_current_user`/`require_permission` dependencies; admin-gated user/dealer creation; env-var-gated first-admin bootstrap.
+- ✅ `inventory`: `warehouses` (0006) + `stock`/`inventory_transactions` (0007). Receive/adjust/view stock + append-only ledger, atomic with negative-stock guard + idempotency. Locations/picklists still to build.
+- ✅ `user_auth` auth flow: password hashing (bcrypt) + JWT login/refresh (rotation) + `get_current_user`/`require_permission` dependencies; admin-gated user/dealer creation; first-admin bootstrap (from Settings — env vars or `.env`).
 - ✅ `order` APIs: create (with dealer/warehouse/SKU validation + snapshotting) / approve / reject / cancel / list (warehouse-scoped) / get, each publishing its documented event.
-- ✅ Test suite: `tests/conftest.py` (in-memory SQLite fixtures) + `tests/test_orders.py`, `tests/test_auth.py`, `tests/test_inventory.py` (35 tests total, alongside the original `tests/test_health.py`).
-- ⬜ `inventory`: stock, append-only ledger, locations, picklists/picklist_items still to be built — this blocks the `order` module's `in_fulfillment`→`fulfilled` transitions and `assignment`'s job-creation TODOs in `handlers.py`.
-- ⬜ `catalog`/`assignment` still only expose their module-status stub beyond schemas — no SKU create/update endpoint yet, no job-assignment engine logic yet.
-- ⬜ Purchase orders placed *with* Ebco (a future `procurement` module) — not started.
+- ✅ `catalog` APIs: create/list/get/update SKUs + create/list categories (`catalog:read`/`catalog:manage`).
+- ✅ Test suite: `tests/conftest.py` (in-memory SQLite fixtures) + `test_orders.py`, `test_auth.py`, `test_inventory.py`, `test_catalog.py`, `test_stock.py` — **55 tests**, alongside `test_health.py`.
+- ✅ Running live: Docker Postgres + `alembic upgrade head` (chain 0001→0007) + uvicorn; admin login working.
+- ⬜ `inventory`: `locations`, `picklists`/`picklist_items` + the order-approval → picklist → picking-job event flow still to build — blocks `order`'s `in_fulfillment`→`fulfilled` transitions and `assignment`'s job-creation TODOs in `handlers.py`. (Stock decrement on pick will reuse `_apply_movement` with a negative delta.)
+- ⬜ `assignment` still only exposes its module-status stub beyond schema — no job-assignment engine logic yet.
+- ⬜ Purchase orders placed *with* Ebco (a future `procurement` module) — not started. Receiving against a PO will call `inventory.service.receive_stock` with `reference_type="purchase_order"`.
 - ⬜ Status/reporting dashboard — not started.
-- ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
+- ⬜ No frontend yet (API only). ⬜ No AWS IaC (Terraform/CDK) yet. ⬜ No async worker (SQS) yet.
 
 ### Suggested next steps
-1. `inventory` schema — stock + append-only ledger + locations + **picklists/picklist_items** (the post-approval fulfillment plan + transfer-in/stacking sources). This unblocks `order`'s `in_fulfillment`/`fulfilled` transitions and `assignment`'s job-creation handlers.
-2. `catalog` SKU create/update endpoints — there is currently no way to create a SKU via the API (same bootstrapping gap warehouses/dealers had, structurally identical fix to the warehouse-create endpoint).
-3. `procurement` module — purchase orders placed with Ebco (draft → sent → partially received → closed), replenishing stock on receipt.
-4. Status/reporting dashboard — read-only aggregation across `order`/`inventory`/`assignment` once there's real data flowing through them.
+1. `inventory` picklists — generate a picklist on `OrderApproved`, publish `PicklistGenerated`, decrement stock on pick (via `_apply_movement`), publish `PickingCompleted`; this unblocks `order` fulfillment and `assignment` job creation.
+2. `procurement` module — purchase orders placed with Ebco (draft → sent → partially received → closed), calling `inventory.service.receive_stock` on receipt.
+3. Status/reporting dashboard — read-only aggregation across `order`/`inventory` once data flows through them.
+4. A frontend — the system is API-only; non-technical staff can't use Swagger day-to-day.
