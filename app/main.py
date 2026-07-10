@@ -1,8 +1,13 @@
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.api.routes import health
 from app.core.config import settings
 from app.core.database import SessionLocal
+
+WEB_DIR = Path(__file__).parent / "web"
 from app.modules.assignment.handlers import register_handlers
 from app.modules.assignment.router import router as assignment_router
 from app.modules.catalog.router import router as catalog_router
@@ -39,9 +44,18 @@ def create_app() -> FastAPI:
             seed_rbac(db)
             seed_first_admin(db)
 
-    @app.get("/")
-    def root() -> dict:
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        # Send browsers straight to the web UI; the JSON service info moves to /info.
+        return RedirectResponse(url="/app")
+
+    @app.get("/info")
+    def info() -> dict:
         return {"service": settings.app_name, "environment": settings.environment}
+
+    @app.get("/app", response_class=HTMLResponse, include_in_schema=False)
+    def web_app() -> HTMLResponse:
+        return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
 
     return app
 

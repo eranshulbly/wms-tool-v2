@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ebco Distribution — WMS</title>
+<style>
+  :root {
+    --bg: #f4f5f8;
+    --panel: #ffffff;
+    --ink: #1a1f36;
+    --muted: #6b7280;
+    --border: #e6e8ec;
+    --primary: #4338ca;
+    --primary-hover: #3730a3;
+    --primary-soft: #eef0fb;
+    --green: #128a5b;
+    --green-soft: #e3f5ec;
+    --amber: #b7791f;
+    --amber-soft: #fdf3e0;
+    --red: #c0392b;
+    --red-soft: #fceceb;
+    --gray-soft: #eceef1;
+    --shadow: 0 1px 3px rgba(16,24,40,.06), 0 1px 2px rgba(16,24,40,.04);
+    --shadow-lg: 0 10px 30px rgba(16,24,40,.12);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.5;
+  }
+  button { font-family: inherit; cursor: pointer; }
+  input, select { font-family: inherit; font-size: 14px; }
+  h1,h2,h3 { margin: 0; }
+  a { color: var(--primary); }
+
+  /* ---------- Login ---------- */
+  #login-view {
+    display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px;
+  }
+  .login-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+    box-shadow: var(--shadow-lg); padding: 36px; width: 100%; max-width: 380px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .brand .logo {
+    width: 36px; height: 36px; border-radius: 9px; background: var(--primary); color: #fff;
+    display: grid; place-items: center; font-weight: 800; font-size: 18px;
+  }
+  .brand-name { font-weight: 700; font-size: 17px; }
+  .login-sub { color: var(--muted); margin: 2px 0 24px; font-size: 13px; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .03em; }
+  .field input, .field select {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px;
+    background: #fff; color: var(--ink); outline: none;
+  }
+  .field input:focus, .field select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 10px 16px; border-radius: 9px; border: 1px solid transparent; font-weight: 600; font-size: 14px;
+    background: var(--primary); color: #fff; transition: background .12s;
+  }
+  .btn:hover { background: var(--primary-hover); }
+  .btn:disabled { opacity: .6; cursor: not-allowed; }
+  .btn.block { width: 100%; }
+  .btn.secondary { background: #fff; color: var(--ink); border-color: var(--border); }
+  .btn.secondary:hover { background: var(--bg); }
+  .btn.ghost { background: transparent; color: var(--muted); border-color: transparent; padding: 6px 10px; }
+  .btn.ghost:hover { background: var(--gray-soft); color: var(--ink); }
+  .btn.sm { padding: 6px 11px; font-size: 13px; }
+  .btn.green { background: var(--green); } .btn.green:hover { filter: brightness(.94); }
+  .btn.red { background: var(--red); } .btn.red:hover { filter: brightness(.94); }
+  .login-error { color: var(--red); font-size: 13px; margin-top: 10px; min-height: 18px; }
+
+  /* ---------- App shell ---------- */
+  #app-view { display: none; min-height: 100vh; }
+  .topbar {
+    height: 60px; background: var(--panel); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 20px;
+    position: sticky; top: 0; z-index: 20;
+  }
+  .topbar .brand-name { font-size: 15px; }
+  .topbar .who { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+  .avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; font-weight: 700; }
+  .layout { display: flex; align-items: flex-start; }
+  .sidebar {
+    width: 210px; flex-shrink: 0; padding: 16px 12px; position: sticky; top: 60px;
+    height: calc(100vh - 60px);
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    padding: 10px 12px; border-radius: 9px; border: none; background: transparent; color: var(--ink);
+    font-weight: 500; font-size: 14px; margin-bottom: 2px;
+  }
+  .nav-item:hover { background: var(--gray-soft); }
+  .nav-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  .nav-item .ico { width: 18px; text-align: center; }
+  .content { flex: 1; padding: 24px 28px; min-width: 0; }
+  .page-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; gap: 12px; flex-wrap: wrap; }
+  .page-head h2 { font-size: 20px; }
+  .page-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+
+  /* ---------- Cards / KPI ---------- */
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 24px; }
+  .kpi {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow);
+  }
+  .kpi .label { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+  .kpi .value { font-size: 28px; font-weight: 700; margin-top: 6px; }
+  .kpi .value.accent { color: var(--primary); }
+  .kpi .value.amber { color: var(--amber); }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden;
+  }
+  .panel-head { padding: 14px 18px; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+
+  /* ---------- Table ---------- */
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 11px 18px; border-bottom: 1px solid var(--border); font-weight: 600; }
+  td { padding: 12px 18px; border-bottom: 1px solid var(--border); }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: #fafbfc; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mono { font-variant-numeric: tabular-nums; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); }
+  .muted { color: var(--muted); }
+
+  /* ---------- Badges ---------- */
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+  .badge.submitted { background: var(--amber-soft); color: var(--amber); }
+  .badge.approved { background: var(--green-soft); color: var(--green); }
+  .badge.rejected { background: var(--red-soft); color: var(--red); }
+  .badge.cancelled { background: var(--gray-soft); color: var(--muted); }
+  .badge.in_fulfillment, .badge.fulfilled, .badge.partially_fulfilled { background: var(--primary-soft); color: var(--primary); }
+  .badge.receipt { background: var(--green-soft); color: var(--green); }
+  .badge.adjustment { background: var(--amber-soft); color: var(--amber); }
+  .badge.pick { background: var(--red-soft); color: var(--red); }
+  .pos { color: var(--green); font-weight: 600; }
+  .neg { color: var(--red); font-weight: 600; }
+
+  /* ---------- Modal ---------- */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(16,24,40,.45); display: none;
+    align-items: flex-start; justify-content: center; padding: 40px 16px; z-index: 50; overflow-y: auto;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--panel); border-radius: 14px; box-shadow: var(--shadow-lg); width: 100%; max-width: 520px;
+  }
+  .modal-head { padding: 18px 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .modal-head h3 { font-size: 17px; }
+  .modal-body { padding: 20px; }
+  .modal-foot { padding: 16px 20px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; }
+  .close-x { border: none; background: transparent; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  /* line items editor */
+  .lineitem { display: grid; grid-template-columns: 1fr 90px 34px; gap: 8px; margin-bottom: 8px; align-items: center; }
+  .lineitem .rm { border: 1px solid var(--border); background: #fff; border-radius: 8px; height: 38px; color: var(--red); font-size: 16px; }
+
+  /* toast */
+  #toast {
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--ink); color: #fff; padding: 11px 18px; border-radius: 10px; font-size: 14px;
+    box-shadow: var(--shadow-lg); opacity: 0; transition: all .2s; z-index: 100; pointer-events: none; max-width: 90vw;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.err { background: var(--red); }
+
+  .detail-row { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px dashed var(--border); }
+  .detail-row:last-child { border-bottom: none; }
+  .detail-row .k { color: var(--muted); }
+  .section-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 8px; }
+</style>
+</head>
+<body>
+
+<!-- ==================== LOGIN ==================== -->
+<div id="login-view">
+  <div class="login-card">
+    <div class="brand">
+      <div class="logo">E</div>
+      <div class="brand-name">Ebco Distribution</div>
+    </div>
+    <p class="login-sub">Warehouse &amp; Order Management</p>
+    <form id="login-form">
+      <div class="field">
+        <label>Username</label>
+        <input id="login-username" autocomplete="username" value="admin" />
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+      </div>
+      <button class="btn block" type="submit" id="login-btn">Sign in</button>
+      <div class="login-error" id="login-error"></div>
+    </form>
+  </div>
+</div>
+
+<!-- ==================== APP ==================== -->
+<div id="app-view">
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo">E</div>
+      <div class="brand-name">Ebco Distribution — WMS</div>
+    </div>
+    <div class="who">
+      <span id="who-name"></span>
+      <div class="avatar" id="who-avatar">A</div>
+      <button class="btn ghost sm" id="logout-btn">Log out</button>
+    </div>
+  </div>
+  <div class="layout">
+    <nav class="sidebar">
+      <button class="nav-item active" data-view="overview"><span class="ico">▦</span> Overview</button>
+      <button class="nav-item" data-view="orders"><span class="ico">🧾</span> Orders</button>
+      <button class="nav-item" data-view="stock"><span class="ico">📦</span> Stock</button>
+      <button class="nav-item" data-view="products"><span class="ico">🏷️</span> Products</button>
+      <button class="nav-item" data-view="dealers"><span class="ico">🤝</span> Dealers</button>
+      <button class="nav-item" data-view="warehouses"><span class="ico">🏬</span> Warehouses</button>
+    </nav>
+    <main class="content" id="content"><!-- views injected here --></main>
+  </div>
+</div>
+
+<!-- Modal + toast -->
+<div class="modal-backdrop" id="modal-backdrop">
+  <div class="modal" id="modal">
+    <div class="modal-head"><h3 id="modal-title"></h3><button class="close-x" onclick="closeModal()">×</button></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot" id="modal-foot"></div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+// ============================ state + helpers ============================
+const state = { token: null, user: null, dealers: [], skus: [], warehouses: [] };
+
+const $ = (sel) => document.querySelector(sel);
+const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; };
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money = (v) => v == null ? '—' : '₹' + Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const num = (v) => v == null ? '—' : Number(v).toLocaleString('en-IN');
+
+function toast(msg, isErr) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (isErr ? ' err' : '');
+  setTimeout(() => { t.className = ''; }, 2800);
+}
+
+async function api(path, method = 'GET', body) {
+  const opts = { method, headers: {} };
+  if (state.token) opts.headers['Authorization'] = 'Bearer ' + state.token;
+  if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const res = await fetch('/api/v1' + path, opts);
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const detail = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : ('HTTP ' + res.status);
+    throw new Error(detail);
+  }
+  return data;
+}
+
+// lookup maps built from reference lists
+const dealerName = (id) => { const d = state.dealers.find(x => x.dealer_id === id); return d ? d.name : ('Dealer #' + id); };
+const skuName = (id) => { const s = state.skus.find(x => x.sku_id === id); return s ? s.name : ('SKU #' + id); };
+const skuCode = (id) => { const s = state.skus.find(x => x.sku_id === id); return s ? s.sku_code : ('#' + id); };
+const whName = (id) => { const w = state.warehouses.find(x => x.warehouse_id === id); return w ? w.name : ('WH #' + id); };
+
+async function refreshRefs() {
+  const [dealers, skus, warehouses] = await Promise.all([
+    api('/auth/dealers').catch(() => []),
+    api('/catalog/skus').catch(() => []),
+    api('/inventory/warehouses').catch(() => []),
+  ]);
+  state.dealers = dealers || []; state.skus = skus || []; state.warehouses = warehouses || [];
+}
+
+// ============================ auth ============================
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#login-error').textContent = '';
+  $('#login-btn').disabled = true;
+  try {
+    const data = await api('/auth/login', 'POST', {
+      username: $('#login-username').value.trim(),
+      password: $('#login-password').value,
+    });
+    state.token = data.access_token;
+    const me = await api('/auth/me');
+    state.user = me;
+    $('#who-name').textContent = me.username;
+    $('#who-avatar').textContent = (me.username[0] || 'U').toUpperCase();
+    $('#login-view').style.display = 'none';
+    $('#app-view').style.display = 'block';
+    await refreshRefs();
+    navigate('overview');
+  } catch (err) {
+    $('#login-error').textContent = err.message || 'Login failed';
+  } finally {
+    $('#login-btn').disabled = false;
+  }
+});
+
+$('#logout-btn').addEventListener('click', () => {
+  state.token = null; state.user = null;
+  $('#app-view').style.display = 'none';
+  $('#login-view').style.display = 'flex';
+  $('#login-password').value = '';
+});
+
+// ============================ navigation ============================
+document.querySelectorAll('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => navigate(btn.dataset.view));
+});
+function navigate(view) {
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  views[view]();
+}
+
+// ============================ modal ============================
+function openModal(title, bodyHtml, footEls) {
+  $('#modal-title').textContent = title;
+  $('#modal-body').innerHTML = bodyHtml;
+  const foot = $('#modal-foot'); foot.innerHTML = '';
+  (footEls || []).forEach(e => foot.appendChild(e));
+  $('#modal-backdrop').classList.add('open');
+}
+function closeModal() { $('#modal-backdrop').classList.remove('open'); }
+$('#modal-backdrop').addEventListener('click', (e) => { if (e.target === $('#modal-backdrop')) closeModal(); });
+function footBtn(label, cls, onClick) { const b = el(`<button class="btn ${cls}">${esc(label)}</button>`); b.addEventListener('click', onClick); return b; }
+
+function tableShell(cols) {
+  return `<table><thead><tr>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead><tbody></tbody></table>`;
+}
+
+// ============================ VIEWS ============================
+const views = {};
+
+views.overview = async function () {
+  const c = $('#content');
+  c.innerHTML = `<div class="page-head"><div><h2>Overview</h2><p>Business at a glance</p></div></div>
+    <div class="kpi-grid" id="kpis"></div>
+    <div class="panel"><div class="panel-head">Recent orders</div><div id="recent"></div></div>`;
+  try {
+    await refreshRefs();
+    const [orders, stock] = await Promise.all([ api('/orders/list'), api('/inventory/stock') ]);
+    const pending = orders.filter(o => o.status === 'submitted').length;
+    const totalUnits = stock.reduce((s, r) => s + r.quantity, 0);
+    const kpis = [
+      { label: 'Open Orders', value: orders.length, cls: 'accent' },
+      { label: 'Pending Approval', value: pending, cls: 'amber' },
+      { label: 'Products', value: state.skus.length },
+      { label: 'Stock Units', value: num(totalUnits) },
+      { label: 'Dealers', value: state.dealers.length },
+    ];
+    $('#kpis').innerHTML = kpis.map(k => `<div class="kpi"><div class="label">${k.label}</div><div class="value ${k.cls||''}">${k.value}</div></div>`).join('');
+    const recent = $('#recent');
+    if (!orders.length) { recent.innerHTML = `<div class="empty">No orders yet.</div>`; return; }
+    recent.innerHTML = tableShell([{h:'Order'},{h:'Dealer'},{h:'Warehouse'},{h:'Status'},{h:'Placed'}]);
+    const tb = recent.querySelector('tbody');
+    orders.slice(0, 8).forEach(o => {
+      tb.appendChild(el(`<tr>
+        <td class="mono">${esc(o.order_number)}</td>
+        <td>${esc(dealerName(o.dealer_id))}</td>
+        <td>${esc(whName(o.warehouse_id))}</td>
+        <td><span class="badge ${o.status}">${esc(o.status.replace('_',' '))}</span></td>
+        <td class="muted">${new Date(o.created_at).toLocaleDateString('en-IN')}</td></tr>`));
+    });
+  } catch (e) { toast(e.message, true); }
+};
+
+views.orders = async function () {
+  const c = $('#content');
+  c.innerHTML = `<div class="page-head"><div><h2>Orders</h2><p>Dealer orders and their approval status</p></div>
+    <button class="btn" id="new-order">+ New order</button></div>
+    <div class="panel"><div id="orders-tbl"></div></div>`;
+  $('#new-order').addEventListener('click', newOrderModal);
+  try {
+    await refreshRefs();
+    const orders = await api('/orders/list');
+    const box = $('#orders-tbl');
+    if (!orders.length) { box.innerHTML = `<div class="empty">No orders yet. Click “New order” to create one.</div>`; return; }
+    box.innerHTML = tableShell([{h:'Order'},{h:'Dealer'},{h:'Warehouse'},{h:'Status'},{h:'Placed'},{h:''}]);
+    const tb = box.querySelector('tbody');
+    orders.forEach(o => {
+      const tr = el(`<tr>
+        <td class="mono">${esc(o.order_number)}</td>
+        <td>${esc(dealerName(o.dealer_id))}</td>
+        <td>${esc(whName(o.warehouse_id))}</td>
+        <td><span class="badge ${o.status}">${esc(o.status.replace('_',' '))}</span></td>
+        <td class="muted">${new Date(o.created_at).toLocaleDateString('en-IN')}</td>
+        <td class="num"><button class="btn secondary sm">View</button></td></tr>`);
+      tr.querySelector('button').addEventListener('click', () => orderDetailModal(o.order_id));
+      tb.appendChild(tr);
+    });
+  } catch (e) { toast(e.message, true); }
+};
+
+async function orderDetailModal(id) {
+  try {
+    const o = await api('/orders/' + id);
+    const items = (o.items || []).map(it => `<div class="detail-row"><span>${esc(it.product_name || skuName(it.sku_id))} <span class="muted">(${esc(it.sku_code || skuCode(it.sku_id))})</span></span><span class="mono">${num(it.quantity_requested)} ${esc(it.uom||'')}</span></div>`).join('');
+    const body = `
+      <div class="detail-row"><span class="k">Order</span><span class="mono">${esc(o.order_number)}</span></div>
+      <div class="detail-row"><span class="k">Dealer</span><span>${esc(dealerName(o.dealer_id))}</span></div>
+      <div class="detail-row"><span class="k">Warehouse</span><span>${esc(whName(o.warehouse_id))}</span></div>
+      <div class="detail-row"><span class="k">Status</span><span><span class="badge ${o.status}">${esc(o.status.replace('_',' '))}</span></span></div>
+      ${o.notes ? `<div class="detail-row"><span class="k">Notes</span><span>${esc(o.notes)}</span></div>` : ''}
+      ${o.rejection_reason ? `<div class="detail-row"><span class="k">Rejection</span><span>${esc(o.rejection_reason)}</span></div>` : ''}
+      <div class="section-label">Line items</div>${items || '<span class="muted">No items</span>'}`;
+    const foot = [];
+    if (o.status === 'submitted') {
+      foot.push(footBtn('Approve', 'green', async () => { await orderAction(id, 'approve'); }));
+      foot.push(footBtn('Reject', 'red', async () => {
+        const reason = prompt('Reason for rejection?'); if (reason == null) return;
+        await orderAction(id, 'reject', { reason: reason || 'No reason given' });
+      }));
+    }
+    if (['submitted','approved'].includes(o.status)) {
+      foot.push(footBtn('Cancel order', 'secondary', async () => {
+        if (!confirm('Cancel this order?')) return;
+        await orderAction(id, 'cancel', {});
+      }));
+    }
+    foot.push(footBtn('Close', 'ghost', closeModal));
+    openModal('Order ' + o.order_number, body, foot);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function orderAction(id, action, body) {
+  try {
+    await api(`/orders/${id}/${action}`, 'POST', body);
+    toast('Order ' + action + 'd'); closeModal(); views.orders();
+  } catch (e) { toast(e.message, true); }
+}
+
+function newOrderModal() {
+  if (!state.dealers.length || !state.skus.length) { toast('Add a dealer and a product first', true); return; }
+  const dealerOpts = state.dealers.map(d => `<option value="${d.dealer_id}">${esc(d.name)}</option>`).join('');
+  const whOpts = state.warehouses.map(w => `<option value="${w.warehouse_id}">${esc(w.name)}</option>`).join('');
+  const body = `
+    <div class="field"><label>Dealer</label><select id="o-dealer">${dealerOpts}</select></div>
+    <div class="field"><label>Warehouse</label><select id="o-wh">${whOpts}</select></div>
+    <div class="field"><label>Notes</label><input id="o-notes" placeholder="Optional" /></div>
+    <div class="section-label">Items</div>
+    <div id="o-items"></div>
+    <button class="btn secondary sm" id="o-additem" type="button">+ Add item</button>`;
+  const save = footBtn('Create order', '', async () => {
+    const items = [...document.querySelectorAll('#o-items .lineitem')].map(r => ({
+      sku_id: Number(r.querySelector('.li-sku').value),
+      quantity_requested: Number(r.querySelector('.li-qty').value),
+    })).filter(i => i.sku_id && i.quantity_requested > 0);
+    if (!items.length) { toast('Add at least one item', true); return; }
+    try {
+      await api('/orders', 'POST', {
+        dealer_id: Number($('#o-dealer').value),
+        warehouse_id: Number($('#o-wh').value),
+        notes: $('#o-notes').value || null,
+        items,
+      });
+      toast('Order created'); closeModal(); views.orders();
+    } catch (e) { toast(e.message, true); }
+  });
+  openModal('New order', body, [save, footBtn('Cancel', 'ghost', closeModal)]);
+  const addItem = () => {
+    const skuOpts = state.skus.map(s => `<option value="${s.sku_id}">${esc(s.name)}</option>`).join('');
+    const row = el(`<div class="lineitem"><select class="li-sku">${skuOpts}</select><input class="li-qty" type="number" min="1" value="1" /><button class="rm" type="button">×</button></div>`);
+    row.querySelector('.rm').addEventListener('click', () => row.remove());
+    $('#o-items').appendChild(row);
+  };
+  $('#o-additem').addEventListener('click', addItem);
+  addItem();
+}
+
+views.stock = async function () {
+  const c = $('#content');
+  c.innerHTML = `<div class="page-head"><div><h2>Stock</h2><p>On-hand inventory by product and warehouse</p></div>
+    <div style="display:flex;gap:8px"><button class="btn secondary" id="adjust-btn">Adjust</button><button class="btn" id="receive-btn">+ Receive stock</button></div></div>
+    <div class="panel"><div id="stock-tbl"></div></div>`;
+  $('#receive-btn').addEventListener('click', () => stockModal('receive'));
+  $('#adjust-btn').addEventListener('click', () => stockModal('adjust'));
+  try {
+    await refreshRefs();
+    const stock = await api('/inventory/stock');
+    const box = $('#stock-tbl');
+    if (!stock.length) { box.innerHTML = `<div class="empty">No stock yet. Click “Receive stock” to record a delivery.</div>`; return; }
+    box.innerHTML = tableShell([{h:'Product'},{h:'Code'},{h:'Warehouse'},{h:'On hand',num:true}]);
+    const tb = box.querySelector('tbody');
+    stock.forEach(s => tb.appendChild(el(`<tr>
+      <td>${esc(skuName(s.sku_id))}</td>
+      <td class="mono muted">${esc(skuCode(s.sku_id))}</td>
+      <td>${esc(whName(s.warehouse_id))}</td>
+      <td class="num"><strong>${num(s.quantity)}</strong></td></tr>`)));
+  } catch (e) { toast(e.message, true); }
+}
+
+function stockModal(kind) {
+  if (!state.skus.length || !state.warehouses.length) { toast('Add a product and warehouse first', true); return; }
+  const skuOpts = state.skus.map(s => `<option value="${s.sku_id}">${esc(s.name)}</option>`).join('');
+  const whOpts = state.warehouses.map(w => `<option value="${w.warehouse_id}">${esc(w.name)}</option>`).join('');
+  const isReceive = kind === 'receive';
+  const body = `
+    <div class="field"><label>Warehouse</label><select id="s-wh">${whOpts}</select></div>
+    <div class="field"><label>Product</label><select id="s-sku">${skuOpts}</select></div>
+    <div class="field"><label>${isReceive ? 'Quantity received' : 'Adjustment (+/-)'}</label>
+      <input id="s-qty" type="number" value="${isReceive ? 1 : 0}" /></div>
+    <div class="field"><label>Notes</label><input id="s-notes" placeholder="${isReceive ? 'e.g. Delivery from Ebco' : 'e.g. damaged / stock count'}" /></div>`;
+  const save = footBtn(isReceive ? 'Receive' : 'Apply adjustment', isReceive ? 'green' : '', async () => {
+    const qty = Number($('#s-qty').value);
+    const payload = { warehouse_id: Number($('#s-wh').value), sku_id: Number($('#s-sku').value), notes: $('#s-notes').value || null };
+    try {
+      if (isReceive) await api('/inventory/stock/receive', 'POST', { ...payload, quantity: qty });
+      else await api('/inventory/stock/adjust', 'POST', { ...payload, delta: qty });
+      toast('Stock updated'); closeModal(); views.stock();
+    } catch (e) { toast(e.message, true); }
+  });
+  openModal(isReceive ? 'Receive stock' : 'Adjust stock', body, [save, footBtn('Cancel', 'ghost', closeModal)]);
+}
+
+views.products = async function () {
+  const c = $('#content');
+  c.innerHTML = `<div class="page-head"><div><h2>Products</h2><p>Ebco parts catalogue (SKUs)</p></div>
+    <button class="btn" id="new-sku">+ New product</button></div>
+    <div class="panel"><div id="sku-tbl"></div></div>`;
+  $('#new-sku').addEventListener('click', newSkuModal);
+  try {
+    const skus = await api('/catalog/skus');
+    const box = $('#sku-tbl');
+    if (!skus.length) { box.innerHTML = `<div class="empty">No products yet.</div>`; return; }
+    box.innerHTML = tableShell([{h:'Code'},{h:'Name'},{h:'UoM'},{h:'Price',num:true},{h:'Active'}]);
+    const tb = box.querySelector('tbody');
+    skus.forEach(s => tb.appendChild(el(`<tr>
+      <td class="mono">${esc(s.sku_code)}</td><td>${esc(s.name)}</td>
+      <td class="muted">${esc(s.uom||'—')}</td><td class="num">${money(s.price)}</td>
+      <td>${s.is_active ? '<span class="badge approved">active</span>' : '<span class="badge cancelled">inactive</span>'}</td></tr>`)));
+  } catch (e) { toast(e.message, true); }
+}
+
+function newSkuModal() {
+  const body = `
+    <div class="row2">
+      <div class="field"><label>SKU code</label><input id="k-code" placeholder="EBCO-XXX-000" /></div>
+      <div class="field"><label>Unit (UoM)</label><input id="k-uom" placeholder="pcs / pair / box" /></div>
+    </div>
+    <div class="field"><label>Name</label><input id="k-name" placeholder="Product name" /></div>
+    <div class="field"><label>Price (₹)</label><input id="k-price" type="number" step="0.01" placeholder="0.00" /></div>`;
+  const save = footBtn('Create product', '', async () => {
+    const code = $('#k-code').value.trim(), name = $('#k-name').value.trim();
+    if (!code || !name) { toast('Code and name are required', true); return; }
+    try {
+      await api('/catalog/skus', 'POST', {
+        sku_code: code, name,
+        uom: $('#k-uom').value.trim() || null,
+        price: $('#k-price').value ? Number($('#k-price').value) : null,
+      });
+      toast('Product created'); closeModal(); views.products();
+    } catch (e) { toast(e.message, true); }
+  });
+  openModal('New product', body, [save, footBtn('Cancel', 'ghost', closeModal)]);
+}
+
+views.dealers = async function () {
+  const c = $('#content');
+  c.innerHTML = `<div class="page-head"><div><h2>Dealers</h2><p>Customers you supply to</p></div>
+    <button class="btn" id="new-dealer">+ New dealer</button></div>
+    <div class="panel"><div id="dealer-tbl"></div></div>`;
+  $('#new-dealer').addEventListener('click', newDealerModal);
+  try {
+    const dealers = await api('/auth/dealers');
+    const box = $('#dealer-tbl');
+    if (!dealers.length) { box.innerHTML = `<div class="empty">No dealers yet.</div>`; return; }
+    box.innerHTML = tableShell([{h:'Code'},{h:'Name'},{h:'Town'},{h:'Status'}]);
+    const tb = box.querySelector('tbody');
+    dealers.forEach(d => tb.appendChild(el(`<tr>
+      <td class="mono">${esc(d.dealer_code)}</td><td>${esc(d.name)}</td>
+      <td class="muted">${esc(d.town||'—')}</td>
+      <td><span class="badge ${d.status==='active'?'approved':'cancelled'}">${esc(d.status)}</span></td></tr>`)));
+  } catch (e) { toast(e.message, true); }
+}
+
+function newDealerModal() {
+  const body = `
+    <div class="row2">
+      <div class="field"><label>Dealer code</label><input id="d-code" placeholder="DLR-000" /></div>
+      <div class="field"><label>Town</label><input id="d-town" placeholder="City" /></div>
+    </div>
+    <div class="field"><label>Name</label><input id="d-name" placeholder="Business name" /></div>
+    <div class="row2">
+      <div class="field"><label>Phone</label><input id="d-phone" placeholder="Optional" /></div>
+      <div class="field"><label>GSTIN</label><input id="d-gstin" placeholder="Optional" /></div>
+    </div>`;
+  const save = footBtn('Create dealer', '', async () => {
+    const code = $('#d-code').value.trim(), name = $('#d-name').value.trim();
+    if (!code || !name) { toast('Code and name are required', true); return; }
+    try {
+      await api('/auth/dealers', 'POST', {
+        dealer_code: code, name,
+        town: $('#d-town').value.trim() || null,
+        phone: $('#d-phone').value.trim() || null,
+        gstin: $('#d-gstin').value.trim() || null,
+      });
+      toast('Dealer created'); closeModal(); views.dealers();
+    } catch (e) { toast(e.message, true); }
+  });
+  openModal('New dealer', body, [save, footBtn('Cancel', 'ghost', closeModal)]);
+}
+
+views.warehouses = async function () {
+  const c = $('#content');
+  c.innerHTML = `<div class="page-head"><div><h2>Warehouses</h2><p>Your storage locations</p></div>
+    <button class="btn" id="new-wh">+ New warehouse</button></div>
+    <div class="panel"><div id="wh-tbl"></div></div>`;
+  $('#new-wh').addEventListener('click', newWhModal);
+  try {
+    const whs = await api('/inventory/warehouses');
+    const box = $('#wh-tbl');
+    if (!whs.length) { box.innerHTML = `<div class="empty">No warehouses yet.</div>`; return; }
+    box.innerHTML = tableShell([{h:'Code'},{h:'Name'},{h:'Address'}]);
+    const tb = box.querySelector('tbody');
+    whs.forEach(w => tb.appendChild(el(`<tr>
+      <td class="mono">${esc(w.code)}</td><td>${esc(w.name)}</td>
+      <td class="muted">${esc(w.address||'—')}</td></tr>`)));
+  } catch (e) { toast(e.message, true); }
+}
+
+function newWhModal() {
+  const body = `
+    <div class="field"><label>Code</label><input id="w-code" placeholder="WH-XXX" /></div>
+    <div class="field"><label>Name</label><input id="w-name" placeholder="Warehouse name" /></div>
+    <div class="field"><label>Address</label><input id="w-addr" placeholder="Optional" /></div>`;
+  const save = footBtn('Create warehouse', '', async () => {
+    const code = $('#w-code').value.trim(), name = $('#w-name').value.trim();
+    if (!code || !name) { toast('Code and name are required', true); return; }
+    try {
+      await api('/inventory/warehouses', 'POST', {
+        code, name, address: $('#w-addr').value.trim() || null,
+      });
+      toast('Warehouse created'); closeModal(); views.warehouses();
+    } catch (e) { toast(e.message, true); }
+  });
+  openModal('New warehouse', body, [save, footBtn('Cancel', 'ghost', closeModal)]);
+}
+</script>
+</body>
+</html>
